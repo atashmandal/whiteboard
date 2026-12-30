@@ -1,5 +1,8 @@
+import type { Point } from "../shared/board.js";
 import { BAD_MESSAGE, type FromBrowser, type FromServer, PING } from "../shared/messages.js";
+import { rounded } from "./geometry.js";
 import type { Keeper } from "./keeper.js";
+import { Others } from "./others.js";
 import { SyncedBoard } from "./synced-board.js";
 
 /**
@@ -33,6 +36,10 @@ export class Connection {
   /** False if changes would be lost by closing the tab. */
   kept = true;
   readonly board: SyncedBoard;
+  readonly others = new Others();
+  /** Where the user's pointer is on the board. */
+  private cursor: Point | null = null;
+  private cursorSent = true;
   private socket: WebSocket | undefined;
   /** Stops listening to `socket`, so that an old connection says nothing more. */
   private listening = new AbortController();
@@ -49,9 +56,25 @@ export class Connection {
     private readonly address: string,
     private readonly keeper: Keeper,
     private readonly onUpdate: () => void,
+    /** What the others see. Without it, they do not see that this tab is here. */
+    private name: string | null = null,
   ) {
-    this.board = new SyncedBoard(keeper.name, () => this.changed(), keeper.kept);
+    this.board = new SyncedBoard(() => this.changed(), keeper.kept);
     this.connect();
+  }
+
+  rename(name: string): void {
+    if (name !== this.name) {
+      this.name = name;
+      this.introduce();
+    }
+  }
+
+  /** Shows the others where the user's pointer is. */
+  pointTo(position: Point | null): void {
+    this.cursor = position && rounded(position);
+    this.cursorSent = false;
+    this.scheduleCursor();
   }
 
   /** Connects now instead of waiting for the next try. */
@@ -62,7 +85,7 @@ export class Connection {
     this.hangUp();
     this.listening = new AbortController();
     const { signal } = this.listening;
-    this.socket = new WebSocket(`${this.address}?name=${this.keeper.name}`);
+    this.socket = new WebSocket(`${this.address}?tab=${this.keeper.name}`);
     this.socket.addEventListener("message", ({ data }) => this.read(data as string), { signal });
     this.socket.addEventListener(
       "close",
@@ -115,11 +138,21 @@ export class Connection {
         this.failures = 0;
         this.board.load(message.shapes, message.last);
         this.setStatus("open");
+        this.introduce();
         this.scheduleSending();
         break;
       case "changes":
         this.board.receive(message.changes);
         this.onUpdate();
+        break;
+      case "people":
+        this.others.set(message.people);
+        // Someone may be new here, and not know where the pointer is.
+        this.cursorSent = this.cursor === null;
+        this.scheduleCursor();
+        break;
+      case "cursor":
+        this.others.move(message.id, message.position);
         break;
       case "missing":
         this.setStatus("missing");
@@ -129,6 +162,19 @@ export class Connection {
     }
     if (this.board.unconfirmed === null) {
       this.keep();
+    }
+  }
+
+  private introduce(): void {
+    if (this.name !== null && this.status === "open") {
+      this.send({ type: "me", name: this.name });
+    }
+  }
+
+  private scheduleCursor(): void {
+    // Most boards have one person on them, and then nobody needs to know.
+    if (!this.cursorSent && this.others.list.length > 0) {
+      this.scheduleSending();
     }
   }
 
@@ -161,11 +207,18 @@ export class Connection {
     }
     let changes = this.board.takeUnsent();
     while (changes.length > 0) {
-      const message: FromBrowser = { type: "changes", changes };
-      this.socket?.send(JSON.stringify(message));
-      this.lastSent = Date.now();
+      this.send({ type: "changes", changes });
       changes = this.board.takeUnsent();
     }
+    if (!this.cursorSent && this.others.list.length > 0) {
+      this.send({ type: "cursor", position: this.cursor });
+      this.cursorSent = true;
+    }
+    this.lastSent = Date.now();
+  }
+
+  private send(message: FromBrowser): void {
+    this.socket?.send(JSON.stringify(message));
   }
 
   private schedulePing(): void {
@@ -190,6 +243,7 @@ export class Connection {
     this.listening.abort();
     this.socket?.close();
     this.socket = undefined;
+    this.others.set([]);
   }
 
   private setStatus(status: Status): void {

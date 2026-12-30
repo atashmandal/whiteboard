@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Board, type Change, COLORS, type Shape } from "../src/shared/board.js";
-import type { ConfirmedChange, NumberedChange } from "../src/shared/messages.js";
+import type { NumberedChange } from "../src/shared/messages.js";
 import type { Kept } from "../src/web/keeper.js";
 import { SyncedBoard } from "../src/web/synced-board.js";
 
@@ -14,7 +14,7 @@ const move = (id: string, x: number): Change => ({ type: "edit", id, edit: { pos
 const remove = (id: string): Change => ({ type: "remove", id });
 
 test("the user's own changes show at once", () => {
-  const board = new SyncedBoard("me");
+  const board = new SyncedBoard();
   board.load([box("a")], 0);
   board.apply(paint("a", "red"));
   board.apply(add("b"));
@@ -25,30 +25,30 @@ test("the user's own changes show at once", () => {
 });
 
 test("someone else's change does not move a shape that the user is dragging", () => {
-  const board = new SyncedBoard("me");
+  const board = new SyncedBoard();
   board.load([box("a")], 0);
   board.apply(move("a", 50));
   const mine = board.takeUnsent();
   board.receive([
-    { by: "other", number: 1, change: move("a", 10) },
-    { by: "other", number: 2, change: paint("a", "red") },
+    { change: move("a", 10) },
+    { change: paint("a", "red") },
   ]);
   expect(board.get("a")).toMatchObject({ position: [50, 0], color: "red" });
-  board.receive(mine.map((each) => ({ by: "me", ...each })));
+  board.receive(mine);
   expect(board.get("a")).toMatchObject({ position: [50, 0], color: "red" });
 });
 
 test("a shape that someone else removed is gone, whatever the user does with it", () => {
-  const board = new SyncedBoard("me");
+  const board = new SyncedBoard();
   board.load([box("a")], 0);
   board.apply(move("a", 50));
-  board.receive([{ by: "other", number: 1, change: remove("a") }]);
+  board.receive([{ change: remove("a") }]);
   expect(board.get("a")).toBeUndefined();
   expect([...board.shapes]).toEqual([]);
 });
 
 test("dragging sends the last place only, but never changes what is already sent", () => {
-  const board = new SyncedBoard("me");
+  const board = new SyncedBoard();
   board.apply(add("a"));
   board.apply(move("a", 1));
   board.apply(paint("a", "red"));
@@ -62,7 +62,7 @@ test("dragging sends the last place only, but never changes what is already sent
 });
 
 test("after connecting again, only what the server does not have is sent", () => {
-  const board = new SyncedBoard("me");
+  const board = new SyncedBoard();
   board.apply(add("a"));
   board.takeUnsent();
   board.apply(add("b"));
@@ -94,16 +94,17 @@ class TestServer {
   readonly tabs: TestTab[] = [];
 
   receive(by: string, changes: NumberedChange[]): void {
-    const confirmed: ConfirmedChange[] = [];
+    const confirmed: NumberedChange[] = [];
     for (const { number, change } of changes) {
       if (number > (this.last.get(by) ?? 0)) {
         this.board.apply(change);
         this.last.set(by, number);
-        confirmed.push({ by, number, change });
+        confirmed.push({ number, change });
       }
     }
     for (const tab of this.tabs.filter(({ connected }) => connected)) {
-      tab.incoming.push(() => tab.board.receive(confirmed));
+      const seen = tab.name === by ? confirmed : confirmed.map(({ change }) => ({ change }));
+      tab.incoming.push(() => tab.board.receive(seen));
     }
   }
 }
@@ -113,7 +114,7 @@ let names = 0;
 /** A browser tab with a slow and unreliable connection. */
 class TestTab {
   name = `tab${++names}`;
-  board = new SyncedBoard(this.name);
+  board = new SyncedBoard();
   connected = false;
   /** What the server has sent and the tab has not read yet. */
   incoming: (() => void)[] = [];
@@ -165,7 +166,7 @@ class TestTab {
     if (kept === null) {
       this.name = `tab${++names}`;
     }
-    this.board = new SyncedBoard(this.name, undefined, kept);
+    this.board = new SyncedBoard(undefined, kept);
   }
 }
 

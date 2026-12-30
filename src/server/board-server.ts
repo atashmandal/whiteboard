@@ -1,13 +1,25 @@
 import { DurableObject } from "cloudflare:workers";
-import { Board, type Change, type Shape, shapeOf } from "../shared/board.js";
+import { Board, type Change, COLORS, type Shape, shapeOf } from "../shared/board.js";
 import {
   BAD_MESSAGE,
-  type ConfirmedChange,
   type FromServer,
-  isName,
+  isTab,
+  type NumberedChange,
+  type Person,
   PING,
   readFromBrowser,
 } from "../shared/messages.js";
+
+/** What is remembered for each connection, also while the board sleeps. */
+interface Visitor {
+  /** The name of the browser tab. A secret between that tab and this server. */
+  tab: string;
+  /** Not set for a tab that has not said who it is. */
+  person?: Person;
+}
+
+/** Black is what most people draw with. */
+const PERSON_COLORS = COLORS.filter((color) => color !== "black");
 
 /**
  * One board. Cloudflare runs exactly one of these for each board, so the order in
@@ -46,16 +58,23 @@ export class BoardServer extends DurableObject {
   }
 
   override fetch(request: Request): Response {
-    const name = new URL(request.url).searchParams.get("name");
-    if (!isName(name)) {
-      return new Response("A name is needed.", { status: 400 });
+    const tab = new URL(request.url).searchParams.get("tab");
+    if (!isTab(tab)) {
+      return new Response("A tab is needed.", { status: 400 });
+    }
+    for (const old of this.ctx.getWebSockets()) {
+      // The tab is back, but nobody has noticed yet that its old connection is dead.
+      if (visitorOf(old).tab === tab) {
+        this.leave(old);
+        old.close(1000, "Replaced by a new connection.");
+      }
     }
     const { 0: browser, 1: server } = new WebSocketPair();
     // Unlike `server.accept()`, this lets the board sleep during a connection.
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment(name);
+    remember(server, { tab });
     if (this.exists()) {
-      send(server, { type: "board", shapes: [...this.board().shapes], last: this.lastOf(name) });
+      send(server, { type: "board", shapes: [...this.board().shapes], last: this.lastOf(tab) });
     } else {
       // The browser closes the connection. If this did, it would hear of it 10 seconds later.
       send(server, { type: "missing" });
@@ -69,14 +88,71 @@ export class BoardServer extends DurableObject {
       socket.close(BAD_MESSAGE, "The message is not valid.");
       return;
     }
-    const by = socket.deserializeAttachment() as string;
-    let last = this.lastOf(by);
-    const changes: ConfirmedChange[] = [];
-    for (const { number, change } of request.changes) {
+    switch (request.type) {
+      case "changes":
+        this.change(socket, request.changes);
+        break;
+      case "me":
+        this.introduce(socket, request.name);
+        break;
+      case "cursor": {
+        const { person } = visitorOf(socket);
+        if (person !== undefined) {
+          const moved = { type: "cursor", id: person.id, position: request.position } as const;
+          this.ctx.getWebSockets().forEach((each) => each !== socket && send(each, moved));
+        }
+      }
+    }
+  }
+
+  override webSocketClose(socket: WebSocket): void {
+    this.leave(socket);
+  }
+
+  override webSocketError(socket: WebSocket): void {
+    this.leave(socket);
+  }
+
+  private introduce(socket: WebSocket, name: string): void {
+    const visitor = visitorOf(socket);
+    const others = this.ctx.getWebSockets().filter((each) => each !== socket);
+    const taken = new Set(others.map((each) => visitorOf(each).person?.color));
+    const color =
+      visitor.person?.color ??
+      PERSON_COLORS.find((each) => !taken.has(each)) ??
+      PERSON_COLORS[others.length % PERSON_COLORS.length]!;
+    const id = visitor.person?.id ?? crypto.randomUUID();
+    remember(socket, { ...visitor, person: { id, name, color } });
+    this.announce();
+  }
+
+  private leave(socket: WebSocket): void {
+    const { tab, person } = visitorOf(socket);
+    if (person !== undefined) {
+      remember(socket, { tab });
+      this.announce();
+    }
+  }
+
+  /** Tells everyone who else is here. */
+  private announce(): void {
+    const sockets = this.ctx.getWebSockets();
+    const people = sockets.flatMap((each) => visitorOf(each).person ?? []);
+    for (const socket of sockets) {
+      const me = visitorOf(socket).person?.id;
+      send(socket, { type: "people", people: people.filter(({ id }) => id !== me) });
+    }
+  }
+
+  private change(socket: WebSocket, received: NumberedChange[]): void {
+    const { tab } = visitorOf(socket);
+    let last = this.lastOf(tab);
+    const changes: NumberedChange[] = [];
+    for (const { number, change } of received) {
       if (number > last) {
         this.apply(change);
         last = number;
-        changes.push({ by, number, change });
+        changes.push({ number, change });
       }
     }
     if (changes.length === 0) {
@@ -86,12 +162,16 @@ export class BoardServer extends DurableObject {
     // changes, or neither of them.
     this.ctx.storage.sql.exec(
       "insert into tabs (name, last) values (?, ?) on conflict (name) do update set last = excluded.last",
-      by,
+      tab,
       last,
     );
     // Cloudflare holds this back until everything is safely stored, so nobody sees a
     // change that could still be lost.
-    this.ctx.getWebSockets().forEach((each) => send(each, { type: "changes", changes }));
+    const forOthers = changes.map(({ change }) => ({ change }));
+    for (const each of this.ctx.getWebSockets()) {
+      const own = visitorOf(each).tab === tab;
+      send(each, { type: "changes", changes: own ? changes : forOthers });
+    }
   }
 
   private apply(change: Change): void {
@@ -144,6 +224,14 @@ export class BoardServer extends DurableObject {
     }
     return this.ready;
   }
+}
+
+function visitorOf(socket: WebSocket): Visitor {
+  return socket.deserializeAttachment() as Visitor;
+}
+
+function remember(socket: WebSocket, visitor: Visitor): void {
+  socket.serializeAttachment(visitor);
 }
 
 function send(socket: WebSocket, message: FromServer): void {

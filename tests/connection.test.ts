@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Change } from "../src/shared/board.js";
-import { BAD_MESSAGE, type FromServer, PING } from "../src/shared/messages.js";
+import { BAD_MESSAGE, type FromBrowser, type FromServer, PING } from "../src/shared/messages.js";
 import { Connection } from "../src/web/connection.js";
 import type { Keeper, Kept } from "../src/web/keeper.js";
 
@@ -115,8 +115,28 @@ test("unconfirmed changes are kept until the server has them", () => {
   connection.board.apply(ADD);
   vi.advanceTimersByTime(300);
   expect(saved).toEqual({ lastNumber: 1, pending: [{ number: 1, change: ADD }] });
-  latest().receive({ type: "changes", changes: [{ by: "tab", number: 1, change: ADD }] });
+  latest().receive({ type: "changes", changes: [{ number: 1, change: ADD }] });
   expect(saved).toBeNull();
+});
+
+test("the pointer is only sent when someone is there to see it", () => {
+  latest().receive(EMPTY);
+  connection.pointTo([1, 1]);
+  vi.advanceTimersByTime(1_000);
+  expect(latest().sent).toEqual([]);
+  latest().receive({ type: "people", people: [{ id: "p", name: "Asha", color: "blue" }] });
+  vi.advanceTimersByTime(100);
+  for (let x = 0; x < 50; x++) {
+    connection.pointTo([x, 0]);
+    vi.advanceTimersByTime(10);
+  }
+  vi.advanceTimersByTime(100);
+  const sent = latest().sent.map((each) => JSON.parse(each) as FromBrowser);
+  expect(sent[0], "who has just come sees it").toEqual({ type: "cursor", position: [1, 1] });
+  expect(sent.at(-1)).toEqual({ type: "cursor", position: [49, 0] });
+  expect(sent.length, "ten times a second").toBeLessThanOrEqual(8);
+  latest().drop();
+  expect(connection.others.list).toEqual([]);
 });
 
 test("it says so if changes cannot be kept", () => {

@@ -1,5 +1,5 @@
 import type { Change, Color, Drawing, Figure, Point, Shape } from "../shared/board.js";
-import { MAX_COORDINATE, MAX_POINTS } from "../shared/messages.js";
+import { MAX_POINTS } from "../shared/messages.js";
 import { type Camera, pan, toBoard, zoomAt } from "./camera.js";
 import {
   type Box,
@@ -7,6 +7,7 @@ import {
   boxOf,
   type MeasureText,
   overlaps,
+  rounded,
   shapeAt,
   simplify,
 } from "./geometry.js";
@@ -433,12 +434,4 @@ function add(a: Point, b: Point): Point {
 
 function minus(a: Point, b: Point): Point {
   return [a[0] - b[0], a[1] - b[1]];
-}
-
-/** A hundredth of a pixel is enough, and keeps messages short. */
-function rounded(point: Point): Point {
-  const [x = 0, y = 0] = point.map((value) =>
-    Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, Math.round(value * 100) / 100)),
-  );
-  return [x, y];
 }

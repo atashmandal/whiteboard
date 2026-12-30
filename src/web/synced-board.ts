@@ -24,8 +24,6 @@ export class SyncedBoard implements Drawing {
   private lastNumber = 0;
 
   constructor(
-    /** Tells the changes of this tab from those of others. */
-    private readonly name: string,
     /** Called when there is something to send. */
     private readonly onChange: () => void = () => {},
     kept: Kept | null = null,
@@ -88,9 +86,9 @@ export class SyncedBoard implements Drawing {
 
   /** Applies changes that the server has confirmed, from this browser or another. */
   receive(changes: ConfirmedChange[]): void {
-    for (const { by, number, change } of changes) {
+    for (const { number, change } of changes) {
       this.confirmed.apply(change);
-      if (by === this.name) {
+      if (number !== undefined) {
         this.pending = this.pending.filter((each) => each.number > number);
       }
       this.refresh(shapeOf(change));

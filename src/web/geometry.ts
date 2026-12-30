@@ -1,4 +1,5 @@
 import type { Point, Shape } from "../shared/board.js";
+import { MAX_COORDINATE } from "../shared/messages.js";
 
 export interface Box {
   left: number;
@@ -148,4 +149,12 @@ export function simplify(points: readonly Point[], tolerance: number): Point[] {
     }
   }
   return points.filter((_, i) => keep.has(i));
+}
+
+/** A hundredth of a pixel is enough, and keeps messages short. */
+export function rounded(point: Point): Point {
+  const [x = 0, y = 0] = point.map((value) =>
+    Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, Math.round(value * 100) / 100)),
+  );
+  return [x, y];
 }

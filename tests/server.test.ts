@@ -22,9 +22,9 @@ class Client {
 
   constructor(
     id: string,
-    name: string = crypto.randomUUID(),
+    tab: string = crypto.randomUUID(),
     private readonly socket = new WebSocket(
-      `${site.address.replace("http", "ws")}/api/boards/${id}/live?name=${name}`,
+      `${site.address.replace("http", "ws")}/api/boards/${id}/live?tab=${tab}`,
     ),
   ) {
     socket.addEventListener("message", ({ data }) => {
@@ -70,8 +70,13 @@ test("everyone on a board gets the changes in the same order, but other boards d
   }
   a.send({ type: "add", shape: BOX });
   b.send({ type: "add", shape: { ...BOX, id: "b" } });
-  const seen = [await a.next(), await a.next()];
-  expect([await b.next(), await b.next()]).toEqual(seen);
+  const changes = async (client: Client): Promise<unknown[]> =>
+    [await client.next(), await client.next()].map(
+      (each) => typeof each === "object" && each.type === "changes" && each.changes[0]?.change,
+    );
+  const seen = await changes(a);
+  expect(seen).toHaveLength(2);
+  expect(await changes(b)).toEqual(seen);
 
   elsewhere.send({ type: "remove", id: "x" });
   expect(await elsewhere.next(), "the first change it hears of is its own").toMatchObject({
@@ -122,9 +127,42 @@ test("changes that are sent again are applied once, also after a restart", async
   again.sendFrom(1, { type: "add", shape: BOX }, { type: "add", shape: { ...BOX, id: "b" } });
   expect(await again.next()).toEqual({
     type: "changes",
-    changes: [{ by: "tab", number: 2, change: { type: "add", shape: { ...BOX, id: "b" } } }],
+    changes: [{ number: 2, change: { type: "add", shape: { ...BOX, id: "b" } } }],
   });
   again.close();
+});
+
+test("people see each other come, move and go", async () => {
+  const id = await site.createBoard();
+  const [a, b] = [new Client(id, "secret-a"), new Client(id, "secret-b")];
+  await Promise.all([a.next(), b.next()]);
+  a.sendText(JSON.stringify({ type: "me", name: "Asha" }));
+  expect(await a.next()).toEqual({ type: "people", people: [] });
+  const asha = { id: expect.any(String), name: "Asha", color: "blue" };
+  expect(await b.next()).toEqual({ type: "people", people: [asha] });
+  b.sendText(JSON.stringify({ type: "me", name: "Ben" }));
+  const ben = { id: expect.any(String), name: "Ben", color: "red" };
+  expect(await a.next()).toEqual({ type: "people", people: [ben] });
+  expect(await b.next()).toEqual({ type: "people", people: [asha] });
+
+  a.sendText(JSON.stringify({ type: "cursor", position: [3, 4] }));
+  const moved = await b.next();
+  expect(moved).toEqual({ type: "cursor", id: expect.any(String), position: [3, 4] });
+  b.send({ type: "add", shape: BOX });
+  const change = await a.next();
+  expect(change).toEqual({ type: "changes", changes: [{ change: { type: "add", shape: BOX } }] });
+  expect(JSON.stringify([moved, change]), "tab names stay secret").not.toContain("secret");
+  await b.next();
+
+  // The same tab again, while its old connection still seems to be there.
+  const again = new Client(id, "secret-a");
+  await again.next();
+  expect(await b.next()).toEqual({ type: "people", people: [] });
+  again.sendText(JSON.stringify({ type: "me", name: "Asha" }));
+  expect(await b.next()).toEqual({ type: "people", people: [asha] });
+  again.close();
+  expect(await b.next()).toEqual({ type: "people", people: [] });
+  b.close();
 });
 
 test("a connection can be checked", async () => {
@@ -151,6 +189,8 @@ test.each([
   ["an unknown part", message({ type: "add", shape: { ...BOX, extra: 1 } })],
   ["an unknown colour", message({ type: "edit", id: "a", edit: { color: "url(x)" } })],
   ["a huge position", message({ type: "edit", id: "a", edit: { position: [1e300, 0] } })],
+  ["a very long name", JSON.stringify({ type: "me", name: "x".repeat(31) })],
+  ["an empty name", JSON.stringify({ type: "me", name: " " })],
   ["too much text", message({ type: "edit", id: "a", edit: { text: "x".repeat(5_001) } })],
 ])("a message with %s is refused", async (_name, text) => {
   const id = await site.createBoard();
