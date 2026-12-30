@@ -1,4 +1,5 @@
-import type { Board, Change, Color, Figure, Point, Shape } from "../shared/board.js";
+import type { Change, Color, Drawing, Figure, Point, Shape } from "../shared/board.js";
+import { MAX_COORDINATE, MAX_POINTS } from "../shared/messages.js";
 import { type Camera, pan, toBoard, zoomAt } from "./camera.js";
 import {
   type Box,
@@ -61,9 +62,8 @@ export class Editor {
   private readonly listeners = new Set<() => void>();
 
   constructor(
-    readonly board: Board,
+    readonly board: Drawing,
     private readonly measure: MeasureText,
-    private readonly onChange: (change: Change) => void = () => {},
   ) {}
 
   /** Calls `listener` whenever something must be drawn again. */
@@ -71,6 +71,15 @@ export class Editor {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** Call this when someone else has changed the board. */
+  boardChanged(): void {
+    const selected = [...this.view.selected].filter((id) => this.board.get(id) !== undefined);
+    if (selected.length < this.view.selected.size) {
+      this.update({ selected: new Set(selected) });
+    }
+    this.redraw();
+  }
 
   redraw(): void {
     this.listeners.forEach((listener) => listener());
@@ -319,7 +328,13 @@ export class Editor {
     const { zoom } = this.view.camera;
     if (shape.kind === "stroke") {
       const points = simplify(shape.points, 0.5 / zoom).map(rounded);
-      this.change({ type: "add", shape: { ...shape, position: rounded(shape.position), points } });
+      const position = rounded(shape.position);
+      // A very long line becomes several. Each starts where the one before it ends.
+      for (let start = 0; start === 0 || start < points.length - 1; start += MAX_POINTS - 1) {
+        const part = points.slice(start, start + MAX_POINTS);
+        const id = start === 0 ? shape.id : crypto.randomUUID();
+        this.change({ type: "add", shape: { ...shape, id, position, points: part } });
+      }
     } else if (shape.kind !== "text" && Math.hypot(...shape.size) * zoom >= CLICK) {
       const figure: Figure = {
         ...shape,
@@ -353,7 +368,6 @@ export class Editor {
 
   private change(change: Change): void {
     this.board.apply(change);
-    this.onChange(change);
   }
 
   private update(view: Partial<View>): void {
@@ -384,6 +398,9 @@ function minus(a: Point, b: Point): Point {
 }
 
 /** A hundredth of a pixel is enough, and keeps messages short. */
-function rounded([x, y]: Point): Point {
-  return [Math.round(x * 100) / 100, Math.round(y * 100) / 100];
+function rounded(point: Point): Point {
+  const [x = 0, y = 0] = point.map((value) =>
+    Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, Math.round(value * 100) / 100)),
+  );
+  return [x, y];
 }

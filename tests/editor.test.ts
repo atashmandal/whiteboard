@@ -9,13 +9,14 @@ let editor: Editor;
 let changes: Change[];
 
 beforeEach(() => {
-  board = new Board();
   changes = [];
-  editor = new Editor(
-    board,
-    (text) => [text.length * 10, 30],
-    (change) => changes.push(change),
-  );
+  board = new (class extends Board {
+    override apply(change: Change): void {
+      super.apply(change);
+      changes.push(change);
+    }
+  })();
+  editor = new Editor(board, (text) => [text.length * 10, 30]);
 });
 
 function drag(points: Point[], options?: { adding?: boolean; panning?: boolean }): void {
@@ -116,6 +117,8 @@ describe("selecting", () => {
     editor.setTool("select");
     editor.pointerDown(1, [10, 10]);
     board.apply({ type: "remove", id });
+    editor.boardChanged();
+    expect(selected()).toEqual([]);
     editor.pointerMove(1, [50, 50]);
     editor.pointerUp(1);
     expect(board.size).toBe(0);

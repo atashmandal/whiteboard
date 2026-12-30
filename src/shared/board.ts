@@ -42,9 +42,51 @@ export type Change =
   | { type: "edit"; id: string; edit: Edit }
   | { type: "remove"; id: string };
 
-/** All shapes on a board, from the lowest to the highest. */
-export class Board {
-  private readonly byId = new Map<string, Shape>();
+/** The id of the shape that a change is about. */
+export function shapeOf(change: Change): string {
+  return change.type === "add" ? change.shape.id : change.id;
+}
+
+/**
+ * Returns a shape after a change. `undefined` means that it is not on the board.
+ *
+ * Someone may edit a shape that another person has just removed. That edit is
+ * ignored, so removing wins.
+ */
+export function changed(shape: Shape | undefined, change: Change): Shape | undefined {
+  switch (change.type) {
+    case "add":
+      return shape ?? change.shape;
+    case "edit":
+      return shape && edited(shape, change.edit);
+    case "remove":
+      return undefined;
+  }
+}
+
+function edited(shape: Shape, { position, color, text }: Edit): Shape {
+  const common = { position: position ?? shape.position, color: color ?? shape.color };
+  // Only text has text. Other shapes ignore that part of an edit.
+  return shape.kind === "text"
+    ? { ...shape, ...common, text: text ?? shape.text }
+    : { ...shape, ...common };
+}
+
+/** What the page needs to show a board and change it. */
+export interface Drawing {
+  /** All shapes, from the lowest to the highest. */
+  readonly shapes: Iterable<Shape>;
+  get(id: string): Shape | undefined;
+  apply(change: Change): void;
+}
+
+/** Boards that apply the same changes in the same order are equal. */
+export class Board implements Drawing {
+  private readonly byId: Map<string, Shape>;
+
+  constructor(shapes: Iterable<Shape> = []) {
+    this.byId = new Map(Array.from(shapes, (shape) => [shape.id, shape]));
+  }
 
   get shapes(): Iterable<Shape> {
     return this.byId.values();
@@ -58,37 +100,13 @@ export class Board {
     return this.byId.get(id);
   }
 
-  /**
-   * Applies a change. Boards that apply the same changes in the same order are equal.
-   *
-   * Someone may edit a shape that another person has just removed. That edit is
-   * ignored, so removing wins.
-   */
   apply(change: Change): void {
-    switch (change.type) {
-      case "add":
-        if (!this.byId.has(change.shape.id)) {
-          this.byId.set(change.shape.id, change.shape);
-        }
-        break;
-      case "edit": {
-        const shape = this.byId.get(change.id);
-        if (shape !== undefined) {
-          this.byId.set(change.id, edited(shape, change.edit));
-        }
-        break;
-      }
-      case "remove":
-        this.byId.delete(change.id);
-        break;
+    const id = shapeOf(change);
+    const shape = changed(this.byId.get(id), change);
+    if (shape === undefined) {
+      this.byId.delete(id);
+    } else {
+      this.byId.set(id, shape);
     }
   }
-}
-
-function edited(shape: Shape, { position, color, text }: Edit): Shape {
-  const common = { position: position ?? shape.position, color: color ?? shape.color };
-  // Only text has text. Other shapes ignore that part of an edit.
-  return shape.kind === "text"
-    ? { ...shape, ...common, text: text ?? shape.text }
-    : { ...shape, ...common };
 }
