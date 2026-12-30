@@ -1,4 +1,4 @@
-import { defineConfig, exports } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({
   worker: {
@@ -9,6 +9,14 @@ export default defineConfig({
       // Every address that is not a file shows the page, such as /b/<board>.
       notFoundHandling: "single-page-application",
       runWorkerFirst: ["/api/*"],
+    },
+    env: {
+      /** A board that nobody has opened for so long is deleted. */
+      UNUSED_DAYS: bindings.json(30),
+      // Both count for each internet address and minute. A school or an office often
+      // has a single address for everyone.
+      NEW_BOARDS: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
+      CONNECTIONS: bindings.rateLimit({ namespace: "1002", simple: { limit: 100, period: 60 } }),
     },
     exports: {
       BoardServer: exports.durableObject({ storage: "sqlite" }),
