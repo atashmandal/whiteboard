@@ -1,6 +1,6 @@
 import type { Color, Point, Shape } from "../shared/board.js";
 import type { Editor } from "./editor.js";
-import { boxOf } from "./geometry.js";
+import { boxAround, boxOf } from "./geometry.js";
 
 export const INK: Record<Color, string> = {
   black: "#20262e",
@@ -82,10 +82,47 @@ export function draw(canvas: HTMLCanvasElement, editor: Editor): void {
   context.setLineDash([]);
 }
 
-function drawShape(context: CanvasRenderingContext2D, shape: Shape): void {
+/** Makes a small picture of everything on a board, or `null` if it is empty. */
+export function pictureOf(shapes: Iterable<Shape>): string | null {
+  const all = [...shapes];
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (all.length === 0 || context === null) {
+    return null;
+  }
+  const boxes = all.map((shape) => boxOf(shape, measureText));
+  const { left, top, right, bottom } = boxAround(
+    boxes.flatMap((box): Point[] => [
+      [box.left, box.top],
+      [box.right, box.bottom],
+    ]),
+  );
+  canvas.width = 400;
+  canvas.height = 250;
+  const margin = 20;
+  const scale = Math.min(
+    1,
+    (canvas.width - 2 * margin) / Math.max(1, right - left),
+    (canvas.height - 2 * margin) / Math.max(1, bottom - top),
+  );
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.scale(scale, scale);
+  context.translate(-(left + right) / 2, -(top + bottom) / 2);
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  // Lines would be too thin to see on a big board.
+  all.forEach((shape) => drawShape(context, shape, Math.max(LINE_WIDTH, 2 / scale)));
+  return canvas.toDataURL("image/webp", 0.8);
+}
+
+function drawShape(
+  context: CanvasRenderingContext2D,
+  shape: Shape,
+  lineWidth = LINE_WIDTH,
+): void {
   const [x, y] = shape.position;
   context.strokeStyle = context.fillStyle = INK[shape.color];
-  context.lineWidth = LINE_WIDTH;
+  context.lineWidth = lineWidth;
   context.beginPath();
   switch (shape.kind) {
     case "stroke":

@@ -41,7 +41,7 @@ export async function open(options: Parameters<Browser["newPage"]>[0]): Promise<
 
 export async function visit(path: string, target = page): Promise<void> {
   await target.goto(site.address + path);
-  await target.getByLabel("Board").waitFor();
+  await target.getByLabel("Board", { exact: true }).waitFor();
   await target.getByText("Opening the board").waitFor({ state: "detached" });
   await target.evaluate(() => document.fonts.ready);
 }

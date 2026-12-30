@@ -1,11 +1,14 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Point } from "../shared/board.js";
-import { boardAddress, Connection, createBoard, sendLeftovers, type Status } from "./connection.js";
-import { measureText } from "./draw.js";
+import { boardAddress, Connection, sendLeftovers, type Status } from "./connection.js";
+import { measureText, pictureOf } from "./draw.js";
 import { Editor } from "./editor.js";
 import { openKeepers } from "./keeper.js";
+import { Cursors, Sharing } from "./People.js";
+import { Start } from "./Start.js";
 import { Surface } from "./Surface.js";
 import { Icon, Tray, TOOLS } from "./Tray.js";
+import { forgetBoard, rememberPicture, rememberVisit, savedName } from "./visited.js";
 
 const ARROWS: Record<string, Point> = {
   ArrowLeft: [-1, 0],
@@ -25,27 +28,8 @@ export function App() {
   return id === undefined ? <Start text="Draw together, live." /> : <BoardPage id={id} />;
 }
 
-function Start({ text }: { text: string }) {
-  const [error, setError] = useState("");
-  const create = async (): Promise<void> => {
-    try {
-      location.assign(`/b/${await createBoard()}`);
-    } catch {
-      setError("The board could not be created. Check your connection, then try again.");
-    }
-  };
-  return (
-    <main className="start">
-      <h1>Whiteboard</h1>
-      <p>{text}</p>
-      <button onClick={create}>New board</button>
-      {error !== "" && <p role="alert">{error}</p>}
-    </main>
-  );
-}
-
 function BoardPage({ id }: { id: string }) {
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [open, setOpen] = useState<{ editor: Editor; connection: Connection } | null>(null);
   const [status, setStatus] = useState<Status>("opening");
   const [kept, setKept] = useState(true);
 
@@ -57,16 +41,25 @@ function BoardPage({ id }: { id: string }) {
       if (keeper === undefined || signal.aborted) {
         return;
       }
-      const connection = new Connection(boardAddress(id), keeper, () => {
+      const update = (): void => {
         setStatus(connection.status);
         setKept(connection.kept);
         editor.boardChanged();
-      });
+      };
+      const connection = new Connection(boardAddress(id), keeper, update, savedName());
       const editor = new Editor(connection.board, measureText);
-      setEditor(editor);
+      setOpen({ editor, connection });
       addEventListener("online", () => connection.connect(), { signal });
       addEventListener("offline", () => connection.disconnected(), { signal });
-      addEventListener("pagehide", () => connection.keep(), { signal });
+      const leave = (): void => {
+        connection.keep();
+        if (connection.status === "open") {
+          rememberPicture(id, pictureOf(connection.board.shapes));
+        }
+      };
+      addEventListener("pagehide", leave, { signal });
+      // On a phone, this may be the last thing that happens before the tab is closed.
+      document.addEventListener("visibilitychange", () => document.hidden && leave(), { signal });
       signal.addEventListener("abort", () => connection.close());
       for (const other of leftBehind) {
         const leftovers = sendLeftovers(boardAddress(id), other);
@@ -81,12 +74,20 @@ function BoardPage({ id }: { id: string }) {
     return () => leaving.abort();
   }, [id]);
 
+  useEffect(() => {
+    if (status === "open") {
+      rememberVisit(id);
+    } else if (status === "missing") {
+      forgetBoard(id);
+    }
+  }, [id, status]);
+
   if (status === "missing") {
     return <Start text="This board does not exist. Check the link, or start a new one." />;
   }
   return (
     <>
-      {editor !== null && <Workspace editor={editor} />}
+      {open !== null && <Workspace {...open} />}
       {NOTICES[status] !== undefined && (
         <p className="notice" role="status">
           {status === "offline" && !kept
@@ -98,14 +99,16 @@ function BoardPage({ id }: { id: string }) {
   );
 }
 
-function Workspace({ editor }: { editor: Editor }) {
+function Workspace({ editor, connection }: { editor: Editor; connection: Connection }) {
   const view = useSyncExternalStore(editor.subscribe, () => editor.view);
   useShortcuts(editor);
 
   const zoom = (factor: number): void => editor.zoom([innerWidth / 2, innerHeight / 2], factor);
   return (
     <main>
-      <Surface editor={editor} view={view} />
+      <Surface editor={editor} view={view} onPoint={(place) => connection.pointTo(place)} />
+      <Cursors others={connection.others} camera={view.camera} />
+      <Sharing connection={connection} />
       <div className="corner">
         <button
           aria-label="Undo"
@@ -127,13 +130,13 @@ function Workspace({ editor }: { editor: Editor }) {
             <path d="M16 5l4 4-4 4M20 9H10a5 5 0 000 10h5" />
           </Icon>
         </button>
-        <button aria-label="Zoom out" onClick={() => zoom(1 / 1.25)}>
+        <button className="zoom-step" aria-label="Zoom out" onClick={() => zoom(1 / 1.25)}>
           −
         </button>
         <button aria-label="Back to 100%" onClick={() => zoom(1 / view.camera.zoom)}>
           {Math.round(view.camera.zoom * 100)}%
         </button>
-        <button aria-label="Zoom in" onClick={() => zoom(1.25)}>
+        <button className="zoom-step" aria-label="Zoom in" onClick={() => zoom(1.25)}>
           +
         </button>
       </div>

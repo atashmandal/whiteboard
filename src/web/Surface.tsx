@@ -1,7 +1,7 @@
 import { type PointerEvent, useEffect, useRef } from "react";
 import type { Point } from "../shared/board.js";
 import { MAX_TEXT } from "../shared/messages.js";
-import { toScreen } from "./camera.js";
+import { toBoard, toScreen } from "./camera.js";
 import { draw, FONT_SIZE, INK, LINE_HEIGHT, measureText } from "./draw.js";
 import type { Editor, View } from "./editor.js";
 
@@ -10,8 +10,13 @@ interface Props {
   view: View;
 }
 
+interface SurfaceProps extends Props {
+  /** Called with the place of the pointer on the board, or `null` when it leaves. */
+  onPoint: (position: Point | null) => void;
+}
+
 /** The part of the page that is drawn on. */
-export function Surface({ editor, view }: Props) {
+export function Surface({ editor, view, onPoint }: SurfaceProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const spaceHeld = useRef(false);
 
@@ -62,7 +67,8 @@ export function Surface({ editor, view }: Props) {
   }, [editor]);
 
   const down = (event: PointerEvent<HTMLCanvasElement>): void => {
-    if (event.button === 2) {
+    // A press beside an open panel only closes it.
+    if (event.button === 2 || document.querySelector(":popover-open") !== null) {
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -78,6 +84,9 @@ export function Surface({ editor, view }: Props) {
     for (const each of all.length > 0 ? all : [event]) {
       editor.pointerMove(event.pointerId, at(each));
     }
+    if (event.isPrimary) {
+      onPoint(toBoard(editor.view.camera, at(event)));
+    }
   };
 
   return (
@@ -88,6 +97,7 @@ export function Surface({ editor, view }: Props) {
         aria-label="Board"
         onPointerDown={down}
         onPointerMove={move}
+        onPointerLeave={(event) => event.isPrimary && onPoint(null)}
         onPointerUp={(event) => editor.pointerUp(event.pointerId)}
         onPointerCancel={(event) => editor.pointerCancel(event.pointerId)}
         onDoubleClick={(event) => editor.doubleClick(at(event))}

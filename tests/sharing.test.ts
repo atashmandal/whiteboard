@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
 import { button, context, drag, dragOn, inkAt, openOther, page, picture, reopen, visit } from "./browser.js";
 
+const unsent = () =>
+  page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("unsent")));
+
 test("two browsers see each other's changes live, and later visitors see the board", async () => {
   const other = await openOther();
   await page.keyboard.press("r");
@@ -49,7 +52,7 @@ test("changes made offline are kept, even if the tab is closed, and sent later",
   await context.setOffline(false);
   await reopen(path);
   await expect.poll(() => inkAt(200, 410, other)).toBe(true);
-  await expect.poll(() => page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  await expect.poll(() => unsent()).toEqual([]);
   await other.close();
 });
 
@@ -70,7 +73,7 @@ test("changes from two closed tabs are both sent by the next one", async () => {
   await reopen(path);
   await expect.poll(() => inkAt(200, 200)).toBe(true);
   await expect.poll(() => inkAt(600, 200)).toBe(true);
-  await expect.poll(() => page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  await expect.poll(() => unsent()).toEqual([]);
 });
 
 test("undo does not touch what someone else drew", async () => {
@@ -88,4 +91,44 @@ test("undo does not touch what someone else drew", async () => {
   await button("Redo").click();
   await expect.poll(() => inkAt(200, 200, other)).toBe(true);
   await other.close();
+});
+
+test("people see each other's names and pointers", async () => {
+  const other = await openOther();
+  await button("Share 2 people here").click();
+  await page.getByLabel("Your name").fill("Asha");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await page.mouse.move(300, 300);
+  await page.mouse.move(400, 350);
+  const cursor = other.locator(".cursor", { hasText: "Asha" });
+  await cursor.waitFor();
+  await expect.poll(async () => (await cursor.boundingBox())?.x).toBeCloseTo(400, 0);
+  // It stays at its place on the board when the other person moves the board.
+  await other.mouse.move(600, 400);
+  await other.mouse.wheel(0, 100);
+  await expect.poll(async () => (await cursor.boundingBox())?.y).toBeCloseTo(250, 0);
+  await page.locator(".cursor", { hasText: "Guest" }).waitFor();
+  await picture("cursors");
+  await page.reload();
+  await button("Share 2 people here").click();
+  expect(await page.getByLabel("Your name").inputValue(), "it is remembered").toBe("Asha");
+  await page.getByRole("listitem").getByText("Guest").waitFor();
+  await picture("sharing");
+  await other.close();
+  await button("Share").waitFor();
+  expect(await page.locator(".cursor").count()).toBe(0);
+});
+
+test("the link can be copied, and closing the panel draws nothing", async () => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Share").click();
+  await button("Copy").click();
+  await page.getByText("Link copied.").waitFor();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
+  await page.mouse.click(700, 400);
+  await page.getByLabel("Your name").waitFor({ state: "hidden" });
+  expect(await inkAt(700, 400)).toBe(false);
+  await page.mouse.click(700, 400);
+  expect(await inkAt(700, 400)).toBe(true);
 });

@@ -40,14 +40,43 @@ test("drawing, writing, moving and removing", async () => {
   expect(await button("Delete").isDisabled()).toBe(true);
 });
 
+test("a single click with the pen makes a dot", async () => {
+  await page.mouse.click(700, 400);
+  expect(await inkAt(700, 400)).toBe(true);
+});
+
 test("a new board is started from the first page", async () => {
   await page.goto(site.address);
   await picture("start");
   await button("New board").click();
-  await page.getByLabel("Board").waitFor();
+  await page.getByLabel("Board", { exact: true }).waitFor();
   expect(new URL(page.url()).pathname).toMatch(/^\/b\/[\w-]{22}$/);
   await page.goto(`${site.address}/b/${"A".repeat(22)}`);
   await page.getByText("This board does not exist.").waitFor();
+});
+
+test("earlier boards are on the first page", async () => {
+  const first = page.url();
+  await page.keyboard.press("r");
+  await drag([200, 150], [420, 270]);
+  await page.getByRole("link", { name: "All boards" }).click();
+  await button("New board").click();
+  await page.getByLabel("Board", { exact: true }).waitFor();
+  await button("Share").waitFor();
+  await page.getByText("Opening the board").waitFor({ state: "detached" });
+  await page.getByRole("link", { name: "All boards" }).click();
+  const boards = page.getByRole("link", { name: /^Board opened/ });
+  await expect.poll(() => boards.count()).toBe(2);
+  expect(await boards.nth(1).getAttribute("href")).toBe(new URL(first).pathname);
+  expect(await page.locator(".boards img").count(), "the second one is empty").toBe(1);
+  await picture("boards");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: /^Remove board/ }).first().click();
+  expect(await boards.count()).toBe(1);
+  await boards.click();
+  await expect.poll(() => inkAt(200, 200)).toBe(true);
+  expect(page.url()).toBe(first);
 });
 
 test("zooming and moving the board", async () => {
