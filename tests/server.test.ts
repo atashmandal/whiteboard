@@ -85,6 +85,26 @@ test("everyone on a board gets the changes in the same order, but other boards d
   [a, b, elsewhere].forEach((client) => client.close());
 });
 
+test("shapes stay in order when the highest one is replaced", async () => {
+  const id = await site.createBoard();
+  const client = new Client(id);
+  await client.next();
+  for (const each of ["a", "b"]) {
+    client.send({ type: "add", shape: { ...BOX, id: each } });
+  }
+  client.send({ type: "remove", id: "b" });
+  client.send({ type: "add", shape: { ...BOX, id: "c" } }, { type: "remove", id: "a" });
+  client.send({ type: "add", shape: { ...BOX, id: "a" } });
+  for (let i = 0; i < 5; i++) {
+    await client.next();
+  }
+  client.close();
+  await site.restart();
+  const later = new Client(id);
+  expect(await later.next()).toMatchObject({ shapes: [{ id: "c" }, { id: "a" }] });
+  later.close();
+});
+
 test("a board is still there after the server restarts", async () => {
   const id = await site.createBoard();
   const before = new Client(id);

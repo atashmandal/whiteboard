@@ -75,9 +75,10 @@ export class BoardServer extends DurableObject {
 
   private addTables(): void {
     this.ctx.storage.sql.exec(`
-      -- place is the order in which the shapes were added, from low to high.
+      -- place is the order in which the shapes were added, from low to high. A new one
+      -- gets the highest plus one. "autoincrement" would store one more row for each.
       create table if not exists shapes (
-        place integer primary key autoincrement,
+        place integer primary key,
         id text not null unique,
         shape text not null
       );
