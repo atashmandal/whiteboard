@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Board, type Change, COLORS, type Shape } from "../src/shared/board.js";
-import type { NumberedChange } from "../src/shared/messages.js";
+import { MAX_MESSAGE, type NumberedChange } from "../src/shared/messages.js";
 import type { Kept } from "../src/web/keeper.js";
 import { SyncedBoard } from "../src/web/synced-board.js";
 
@@ -28,7 +28,7 @@ test("someone else's change does not move a shape that the user is dragging", ()
   const board = new SyncedBoard();
   board.load([box("a")], 0);
   board.apply(move("a", 50));
-  const mine = board.takeUnsent();
+  const mine = board.takeUnsent(200);
   board.receive([
     { change: move("a", 10) },
     { change: paint("a", "red") },
@@ -52,31 +52,50 @@ test("dragging sends the last place only, but never changes what is already sent
   board.apply(add("a"));
   board.apply(move("a", 1));
   board.apply(paint("a", "red"));
-  expect(board.takeUnsent().map(({ change }) => change)).toEqual([
+  expect(board.takeUnsent(200).map(({ change }) => change)).toEqual([
     { type: "add", shape: { ...box("a"), position: [1, 0], color: "red" } },
   ]);
   board.apply(move("a", 2));
   board.apply(move("a", 3));
-  expect(board.takeUnsent().map(({ change }) => change)).toEqual([move("a", 3)]);
-  expect(board.takeUnsent()).toEqual([]);
+  expect(board.takeUnsent(200).map(({ change }) => change)).toEqual([move("a", 3)]);
+  expect(board.takeUnsent(200)).toEqual([]);
 });
 
 test("after connecting again, only what the server does not have is sent", () => {
   const board = new SyncedBoard();
   board.apply(add("a"));
-  board.takeUnsent();
+  board.takeUnsent(200);
   board.apply(add("b"));
-  board.takeUnsent();
+  board.takeUnsent(200);
   // The server got the first one, but the connection was lost before it could say so.
   // Someone else has removed that shape since.
   board.load([], 1);
   expect([...board.shapes].map(({ id }) => id)).toEqual(["b"]);
   // The second one may still arrive over the old connection, so it must stay as it is.
   board.apply(move("b", 5));
-  expect(board.takeUnsent()).toEqual([
+  expect(board.takeUnsent(200)).toEqual([
     { number: 2, change: add("b") },
     { number: 3, change: move("b", 5) },
   ]);
+});
+
+test("big changes are spread over several messages", () => {
+  const board = new SyncedBoard();
+  const text = "x".repeat(5_000);
+  for (let i = 0; i < 100; i++) {
+    board.apply({
+      type: "add",
+      shape: { kind: "text", id: `${i}`, color: "black", position: [0, 0], text },
+    });
+  }
+  const sizes = [];
+  while (board.hasUnsent) {
+    const changes = board.takeUnsent(200);
+    expect(JSON.stringify(changes).length).toBeLessThan(MAX_MESSAGE);
+    sizes.push(changes.length);
+  }
+  expect(sizes.length).toBeGreaterThan(1);
+  expect(sizes.reduce((a, b) => a + b)).toBe(100);
 });
 
 /** Repeatable random numbers, so that a failure can be repeated from its seed. */
@@ -144,7 +163,7 @@ class TestTab {
   send(): void {
     if (this.started) {
       const { name } = this;
-      const changes = this.board.takeUnsent();
+      const changes = this.board.takeUnsent(200);
       if (changes.length > 0) {
         this.outgoing.push(() => this.server.receive(name, changes));
       }

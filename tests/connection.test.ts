@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Allowance } from "../src/shared/allowance.js";
 import type { Change } from "../src/shared/board.js";
-import { BAD_MESSAGE, type FromBrowser, type FromServer, PING } from "../src/shared/messages.js";
+import { BAD_MESSAGE, type FromBrowser, type FromServer, PING, SERVER_SPEED } from "../src/shared/messages.js";
 import { Connection } from "../src/web/connection.js";
 import type { Keeper, Kept } from "../src/web/keeper.js";
 
@@ -34,7 +35,7 @@ class FakeSocket extends EventTarget {
 }
 
 const EMPTY: FromServer = { type: "board", shapes: [], last: 0 };
-const ADD: Change = {
+const ADD: Extract<Change, { type: "add" }> = {
   type: "add",
   shape: { kind: "rectangle", id: "a", position: [0, 0], size: [10, 10], color: "black" },
 };
@@ -137,6 +138,46 @@ test("the pointer is only sent when someone is there to see it", () => {
   expect(sent.length, "ten times a second").toBeLessThanOrEqual(8);
   latest().drop();
   expect(connection.others.list).toEqual([]);
+});
+
+test("many changes are sent at the speed that the server allows", () => {
+  latest().receive(EMPTY);
+  const server = new Allowance(SERVER_SPEED.max, SERVER_SPEED.perSecond);
+  for (let i = 0; i < 500; i++) {
+    connection.board.apply({ type: "add", shape: { ...ADD.shape, id: `${i}` } });
+  }
+  let sent = 0;
+  for (let tenths = 0; tenths < 150; tenths++) {
+    vi.advanceTimersByTime(100);
+    for (const each of latest().sent.splice(0)) {
+      const message = JSON.parse(each) as FromBrowser;
+      const { length } = message.type === "changes" ? message.changes : [];
+      expect(server.take(length)).toBe(true);
+      sent += length;
+    }
+    if (tenths === 1) {
+      expect(sent, "the first ones go at once").toBeGreaterThanOrEqual(200);
+    }
+  }
+  expect(sent).toBe(500);
+});
+
+test("what does not fit on a full board is taken back", () => {
+  latest().receive(EMPTY);
+  connection.board.apply(ADD);
+  vi.advanceTimersByTime(300);
+  latest().receive({ type: "full", last: 1 });
+  expect(connection.board.get("a")).toBeUndefined();
+  expect(connection.full).toBe(true);
+  expect(saved).toBeNull();
+});
+
+test("it tries again when too many people are there", () => {
+  latest().receive({ type: "crowded" });
+  expect(connection.status).toBe("crowded");
+  vi.advanceTimersByTime(500);
+  latest().receive(EMPTY);
+  expect(connection.status).toBe("open");
 });
 
 test("it says so if changes cannot be kept", () => {

@@ -1,0 +1,9 @@
+# Only code from this site runs, no other site can show it in a frame, and links to
+# boards are not given to other sites.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+
+/b/*
+  X-Robots-Tag: noindex

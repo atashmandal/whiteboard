@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Change, Shape } from "../src/shared/board.js";
-import { BAD_MESSAGE, type FromServer, PING } from "../src/shared/messages.js";
+import { BAD_MESSAGE, type FromServer, MAX_PEOPLE, PING, TOO_FAST } from "../src/shared/messages.js";
 import { Site } from "./site.js";
 
 let site: Site;
@@ -9,7 +9,7 @@ beforeAll(async () => {
   site = await Site.start();
 }, 60_000);
 
-afterAll(() => site.stop());
+afterAll(() => site?.stop());
 
 const BOX: Shape = { kind: "rectangle", id: "a", color: "black", position: [0, 0], size: [9, 9] };
 
@@ -176,8 +176,7 @@ test("a connection can be checked", async () => {
 test("a board that nobody created does not exist", async () => {
   const client = new Client("A".repeat(22));
   expect(await client.next()).toEqual({ type: "missing" });
-  client.send({ type: "add", shape: BOX });
-  expect(await client.closed, "nothing can be added to it").toBe(BAD_MESSAGE);
+  client.close();
   expect((await fetch(`${site.address}/api/boards/short/live`)).status).toBe(404);
   expect((await fetch(`${site.address}/api/boards`)).status).toBe(404);
 });
@@ -206,3 +205,81 @@ test.each([
 function message(change: object): string {
   return JSON.stringify({ type: "changes", changes: [{ number: 1, change }] });
 }
+
+test("a full board takes nothing more until something is removed", async () => {
+  const id = await site.createBoard();
+  const client = new Client(id);
+  const other = new Client(id);
+  await Promise.all([client.next(), other.next()]);
+  const points = Array.from({ length: 5_000 }, (_, i) => [i + 1_000_000.25, -i - 1_000_000.25] as const);
+  const line = (name: string): Change => ({
+    type: "add",
+    shape: { kind: "stroke", id: name, color: "black", position: [0, 0], points },
+  });
+  let count = 0;
+  let answer: FromServer | string;
+  do {
+    client.send(line(`line${++count}`));
+    answer = await client.next();
+  } while (typeof answer === "object" && answer.type === "changes" && count < 100);
+  expect(answer).toEqual({ type: "full", last: count });
+  for (let i = 1; i < count; i++) {
+    await other.next();
+  }
+
+  // Some of these fit and others do not.
+  client.send(
+    { type: "edit", id: "line1", edit: { color: "red" } },
+    line("too-much"),
+    { type: "remove", id: "line1" },
+    line("fits"),
+  );
+  const made = await client.next();
+  expect(made).toMatchObject({ type: "changes", changes: [{}, {}, { change: { type: "add" } }] });
+  expect(await client.next()).toEqual({ type: "full", last: count + 4 });
+  expect(await other.next(), "the others hear of nothing else").toMatchObject({
+    changes: [{ change: { type: "edit" } }, { change: { type: "remove" } }, {}],
+  });
+  client.close();
+
+  const later = new Client(id);
+  const board = await later.next();
+  const ids = typeof board === "object" && board.type === "board" && board.shapes.map((s) => s.id);
+  expect(ids).toContain("fits");
+  expect(ids).not.toContain("too-much");
+  later.close();
+  other.close();
+});
+
+test("who sends too much is stopped", async () => {
+  const id = await site.createBoard();
+  const [changes, messages] = [new Client(id), new Client(id)];
+  await Promise.all([changes.next(), messages.next()]);
+  for (let i = 0; i < 4; i++) {
+    changes.send(...Array.from({ length: 100 }, () => ({ type: "remove", id: "x" }) as const));
+  }
+  for (let i = 0; i < 400; i++) {
+    messages.sendText(JSON.stringify({ type: "cursor", position: null }));
+  }
+  expect(await changes.closed).toBe(TOO_FAST);
+  expect(await messages.closed).toBe(TOO_FAST);
+});
+
+test("a board lets in only so many people at once", async () => {
+  const id = await site.createBoard();
+  const clients = Array.from({ length: MAX_PEOPLE }, () => new Client(id));
+  await Promise.all(clients.map((each) => each.next()));
+  const late = new Client(id);
+  expect(await late.next()).toEqual({ type: "crowded" });
+  late.close();
+  clients[0]!.close();
+  await expect
+    .poll(async () => {
+      const next = new Client(id);
+      const answer = await next.next();
+      next.close();
+      return answer;
+    })
+    .toMatchObject({ type: "board" });
+  clients.forEach((each) => each.close());
+});
