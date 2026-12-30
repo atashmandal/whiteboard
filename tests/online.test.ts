@@ -47,7 +47,7 @@ test("one address can only start so many boards", async () => {
   for (let i = 0; i < 8; i++) {
     answers.push(await create());
   }
-  expect(answers[0]).toBe(201);
+  expect(answers.slice(0, 3)).toEqual([201, 201, 201]);
   expect(answers.at(-1)).toBe(429);
 }, 60_000);
 

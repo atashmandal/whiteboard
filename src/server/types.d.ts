@@ -2,12 +2,12 @@
 declare namespace Cloudflare {
   interface GlobalProps {
     mainModule: typeof import("./worker.js");
-    durableNamespaces: "BoardServer";
+    durableNamespaces: "BoardServer" | "Gate";
   }
 
   interface Env {
     UNUSED_DAYS: number;
-    NEW_BOARDS: RateLimit;
+    NEW_BOARDS_PER_MINUTE: number;
     CONNECTIONS: RateLimit;
   }
 }

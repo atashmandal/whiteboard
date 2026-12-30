@@ -1,6 +1,7 @@
 import { exports } from "cloudflare:workers";
 
 export { BoardServer } from "./board-server.js";
+export { Gate } from "./gate.js";
 
 /** 128 random bits, which nobody can guess. Knowing it is what gives access to a board. */
 const BOARD = /^\/api\/boards\/([\w-]{22})\/live$/;
@@ -9,7 +10,7 @@ export default {
   async fetch(request, env): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/boards" && request.method === "POST") {
-      if (!(await env.NEW_BOARDS.limit({ key: addressOf(request) })).success) {
+      if (!(await exports.Gate.getByName(addressOf(request)).mayStartBoard())) {
         return Response.json({ error: "Too many new boards." }, { status: 429 });
       }
       const id = newId();

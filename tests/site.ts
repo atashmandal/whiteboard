@@ -61,9 +61,13 @@ async function serve(folder: string, options: Options): Promise<ViteDevServer | 
         inspectorPort: false,
         config: (loaded) => {
           const { env, ...worker } = loaded.worker!;
-          const limit = (namespace: string) =>
-            bindings.rateLimit({ namespace, simple: { limit: perMinute, period: 60 } });
-          const limits = { NEW_BOARDS: limit("1001"), CONNECTIONS: limit("1002") };
+          const limits = {
+            NEW_BOARDS_PER_MINUTE: bindings.json(perMinute),
+            CONNECTIONS: bindings.rateLimit({
+              namespace: "1002",
+              simple: { limit: perMinute, period: 60 },
+            }),
+          };
           const days = unusedDays === undefined ? {} : { UNUSED_DAYS: bindings.json(unusedDays) };
           return { ...loaded, worker: { ...worker, env: { ...env, ...limits, ...days } } };
         },
