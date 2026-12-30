@@ -1,0 +1,222 @@
+:root {
+  --board: #fafcfd;
+  --ink: #20262e;
+  --metal-light: #e6eaee;
+  --metal: #cdd4db;
+  --metal-dark: #98a3af;
+  --focus: #1557c0;
+  color: var(--ink);
+  background: var(--board);
+  font: 1rem/1.4 "Shantell Sans", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+button {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.surface {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* The board handles touches itself. */
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.surface.select {
+  cursor: default;
+}
+
+.surface.text {
+  cursor: text;
+}
+
+.text-input {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  resize: none;
+  white-space: pre;
+  font-family: inherit;
+  background: none;
+  border: 0;
+  outline: 1px dashed var(--metal-dark);
+  outline-offset: 6px;
+  transform-origin: 0 0;
+}
+
+/* The ledge under a real whiteboard. The markers stand behind it and are cut off at
+   its edge, so a marker can be clicked exactly where it can be seen. */
+.tray {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  padding: 0 1.5rem;
+  translate: -50% 0;
+  /* Only its buttons and the ledge catch the pointer, not the space beside the markers. */
+  pointer-events: none;
+}
+
+.tray::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 3.75rem;
+  z-index: -1;
+  pointer-events: auto;
+  background: linear-gradient(var(--metal-light), var(--metal));
+  border-top: 2px solid #fff;
+  border-radius: 6px 6px 0 0;
+  box-shadow: 0 -1px 0 var(--metal-dark);
+}
+
+.tray button {
+  pointer-events: auto;
+}
+
+.tools {
+  display: flex;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.5rem 0;
+}
+
+.tools button {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 4px;
+}
+
+@media (hover: hover) {
+  .tools button:hover:enabled:not([aria-pressed="true"]) {
+    background: var(--metal-light);
+  }
+}
+
+.tools button[aria-pressed="true"] {
+  color: #fff;
+  background: var(--ink);
+}
+
+.tools button:disabled {
+  color: var(--metal-dark);
+  cursor: default;
+}
+
+.tools svg {
+  width: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.markers {
+  position: absolute;
+  inset: auto 0 3.75rem;
+  display: flex;
+  justify-content: center;
+  height: 4.5rem;
+  /* Not "hidden", which still scrolls when a marker gets the focus. */
+  overflow: clip;
+}
+
+.marker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 2.75rem;
+  height: 100%;
+  translate: 0 1.875rem;
+  transition: translate 0.18s cubic-bezier(0.3, 1.4, 0.6, 1);
+}
+
+@media (hover: hover) {
+  .marker:hover {
+    translate: 0 1.375rem;
+  }
+}
+
+.marker[aria-pressed="true"] {
+  translate: 0 0.5rem;
+}
+
+.marker:focus-visible {
+  outline: none;
+}
+
+.marker:focus-visible .cap {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.cap {
+  flex: none;
+  width: 1.25rem;
+  height: 2.125rem;
+  background: linear-gradient(90deg, transparent 55%, rgb(0 0 0 / 0.22)) currentColor;
+  border-radius: 4px 4px 1px 1px;
+}
+
+.body {
+  flex: none;
+  width: 1.0625rem;
+  height: 8rem;
+  background: linear-gradient(90deg, #fff 40%, #d8dde3);
+  border: solid var(--metal-dark);
+  border-width: 0 1px;
+}
+
+.zoom {
+  position: fixed;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: flex;
+}
+
+.zoom button {
+  min-width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 4px;
+}
+
+.zoom button:hover {
+  background: var(--metal-light);
+}
+
+@media (max-width: 30rem) {
+  .tray {
+    width: 100%;
+    padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marker {
+    transition: none;
+  }
+}
