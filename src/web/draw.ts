@@ -127,9 +127,10 @@ function strokePath(
     const [bx, by] = points[i + 1]!;
     context.quadraticCurveTo(x + ax, y + ay, x + (ax + bx) / 2, y + (ay + by) / 2);
   }
-  // For a single click this is a line of no length, which is drawn as a dot.
   const last = points.at(-1) ?? first;
-  context.lineTo(x + last[0], y + last[1]);
+  // A canvas does not draw a line of no length. A tiny one makes a single click a dot.
+  const dot = points.length < 2 ? 0.01 : 0;
+  context.lineTo(x + last[0] + dot, y + last[1]);
 }
 
 function arrowPath(context: CanvasRenderingContext2D, [x, y]: Point, [dx, dy]: Point): void {
