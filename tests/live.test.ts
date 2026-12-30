@@ -80,31 +80,48 @@ test.skipIf(SITE === "")("everyone ends with the same board", async () => {
   [...users, late].forEach((each) => each.close());
 }, 90_000);
 
-test.skipIf(SITE === "")("how long a change takes to reach someone else", async () => {
-  const id = await newBoard();
-  let arrived: () => void = () => {};
-  const from = open(id);
-  const to = open(id, () => arrived());
-  await expect.poll(() => from.status === "open" && to.status === "open").toBe(true);
-  await wait(500);
+/** Measures how long new shapes take from one user to another, in milliseconds. */
+async function measure(from: Connection, to: Connection, count: number): Promise<string> {
   const times: number[] = [];
-  for (let i = 0; i < 40; i++) {
-    const shape = `s${i}`;
+  for (let i = 0; i < count; i++) {
+    const id = crypto.randomUUID();
     const start = performance.now();
-    const seen = new Promise<void>((resolve) => {
-      arrived = () => to.board.get(shape) !== undefined && resolve();
-    });
     from.board.apply({
       type: "add",
-      shape: { kind: "rectangle", id: shape, color: "red", position: [i, i], size: [9, 9] },
+      shape: { kind: "rectangle", id, color: "red", position: [i, i], size: [9, 9] },
     });
-    await seen;
+    while (to.board.get(id) === undefined) {
+      await wait(1);
+    }
     times.push(performance.now() - start);
     // Longer than the pause between two messages, which would count otherwise.
     await wait(150);
   }
   times.sort((a, b) => a - b);
-  process.stdout.write(`\nhalf within ${Math.round(times[19]!)} ms, 95% within ${Math.round(times[37]!)} ms\n`);
-  from.close();
-  to.close();
-}, 60_000);
+  const within = (part: number) => Math.round(times[Math.ceil(count * part) - 1]!);
+  return `half within ${within(0.5)} ms, 95% within ${within(0.95)} ms`;
+}
+
+test.skipIf(SITE === "").each([2, 5, 15, 30])(
+  "how long a change takes with %i busy people",
+  async (people) => {
+    const id = await newBoard();
+    const users = Array.from({ length: people }, () => open(id));
+    await expect
+      .poll(() => users.every(({ status }) => status === "open"), { timeout: 20_000 })
+      .toBe(true);
+    const [from, to, ...busy] = users as [Connection, Connection, ...Connection[]];
+    // Each of the others moves the pointer all the time and makes two changes a second.
+    const timers = busy.flatMap((user) => [
+      setInterval(() => user.pointTo([random(1_000), random(1_000)]), 50),
+      setInterval(() => changeSomething(user), 500),
+    ]);
+    await wait(1_000);
+    const result = await measure(from, to, 40);
+    timers.forEach(clearInterval);
+    process.stdout.write(`\n${people} people: ${result}\n`);
+    expect(users.every(({ status }) => status === "open")).toBe(true);
+    users.forEach((user) => user.close());
+  },
+  60_000,
+);
