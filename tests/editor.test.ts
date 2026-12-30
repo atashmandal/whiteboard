@@ -156,6 +156,79 @@ describe("text", () => {
   });
 });
 
+describe("undo and redo", () => {
+  test("a whole drag of several shapes is one step", () => {
+    const a = drawn("rectangle", [0, 0], [20, 20]);
+    const b = drawn("rectangle", [100, 0], [120, 20]);
+    editor.selectAll();
+    drag([[10, 10], [15, 15], [30, 20]]);
+    editor.setColor("red");
+    editor.undo();
+    expect(board.get(a.id)).toMatchObject({ color: "black", position: [20, 10] });
+    editor.undo();
+    expect([...board.shapes]).toEqual([a, b]);
+    editor.redo();
+    editor.redo();
+    expect(board.get(b.id)).toMatchObject({ color: "red", position: [120, 10] });
+    expect(editor.view).toMatchObject({ canUndo: true, canRedo: false });
+  });
+
+  test("removed shapes and text come back", () => {
+    const line = drawn("pen", [0, 0], [50, 50]);
+    editor.selectAll();
+    editor.removeSelected();
+    editor.undo();
+    expect([...board.shapes]).toEqual([line]);
+    editor.undo();
+    expect(board.size).toBe(0);
+    expect(editor.view.canUndo).toBe(false);
+    editor.redo();
+    expect([...board.shapes]).toEqual([line]);
+  });
+
+  test("a new change ends what can be repeated", () => {
+    drawn("pen", [0, 0], [50, 50]);
+    editor.undo();
+    drawn("pen", [9, 9], [50, 50]);
+    editor.redo();
+    expect(board.size).toBe(1);
+  });
+
+  test("what someone else did later is left alone", () => {
+    const { id } = drawn("rectangle", [0, 0], [20, 20]);
+    editor.selectAll();
+    drag([[10, 10], [20, 20]]);
+    editor.setColor("red");
+    board.apply({ type: "edit", id, edit: { position: [500, 500] } });
+    editor.undo();
+    expect(board.get(id)).toMatchObject({ color: "black", position: [500, 500] });
+    // Their move is newer than the user's, so the next step to undo is the drawing.
+    editor.undo();
+    expect(board.size).toBe(0);
+  });
+
+  test("a shape that someone else removed does not come back", () => {
+    const { id } = drawn("rectangle", [0, 0], [20, 20]);
+    editor.selectAll();
+    editor.setColor("red");
+    board.apply({ type: "remove", id });
+    editor.undo();
+    expect(board.size).toBe(0);
+  });
+
+  test("nothing happens in the middle of a drag", () => {
+    const { id } = drawn("rectangle", [0, 0], [20, 20]);
+    editor.setTool("select");
+    editor.pointerDown(1, [10, 10]);
+    editor.pointerMove(1, [20, 20]);
+    editor.undo();
+    editor.pointerUp(1);
+    expect(board.get(id)?.position).toEqual([10, 10]);
+    editor.undo();
+    expect(board.get(id)?.position).toEqual([0, 0]);
+  });
+});
+
 describe("two fingers", () => {
   test("zoom and move, and draw nothing", () => {
     editor.pointerDown(1, [100, 100]);

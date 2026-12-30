@@ -10,6 +10,7 @@ import {
   shapeAt,
   simplify,
 } from "./geometry.js";
+import { History } from "./history.js";
 
 export type Tool = "select" | "pen" | "rectangle" | "ellipse" | "arrow" | "text";
 
@@ -41,6 +42,8 @@ export interface View {
   selected: ReadonlySet<string>;
   camera: Camera;
   textInput: TextInput | null;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 /**
@@ -54,17 +57,22 @@ export class Editor {
     selected: new Set(),
     camera: { corner: [0, 0], zoom: 1 },
     textInput: null,
+    canUndo: false,
+    canRedo: false,
   };
 
   private action: Action | null = null;
   /** Where each finger, or the mouse, is on the screen. */
   private readonly pointers = new Map<number, Point>();
   private readonly listeners = new Set<() => void>();
+  private readonly history: History;
 
   constructor(
     readonly board: Drawing,
     private readonly measure: MeasureText,
-  ) {}
+  ) {
+    this.history = new History(board);
+  }
 
   /** Calls `listener` whenever something must be drawn again. */
   subscribe = (listener: () => void): (() => void) => {
@@ -105,6 +113,7 @@ export class Editor {
     for (const id of this.view.selected) {
       this.change({ type: "edit", id, edit: { color } });
     }
+    this.endStep();
     const { textInput } = this.view;
     this.update({ color, textInput: textInput && { ...textInput, color } });
   }
@@ -191,13 +200,21 @@ export class Editor {
     } else if (action === null && this.view.tool === "text") {
       this.openText(toBoard(this.view.camera, at));
     }
-    this.redraw();
+    this.endStep();
   }
 
   /** Drops what the pointer was doing, for example when the browser takes over. */
   pointerCancel(pointer: number): void {
     this.pointers.delete(pointer);
     this.cancel();
+  }
+
+  undo(): void {
+    this.travel(() => this.history.undo());
+  }
+
+  redo(): void {
+    this.travel(() => this.history.redo());
   }
 
   doubleClick(at: Point): void {
@@ -234,13 +251,14 @@ export class Editor {
         this.change({ type: "edit", id, edit: { position: rounded(add(shape.position, by)) } });
       }
     }
-    this.redraw();
+    this.endStep();
   }
 
   removeSelected(): void {
     for (const id of this.view.selected) {
       this.change({ type: "remove", id });
     }
+    this.endStep();
     this.update({ selected: new Set() });
   }
 
@@ -272,6 +290,7 @@ export class Editor {
     } else {
       this.change({ type: "edit", id, edit: { text, color } });
     }
+    this.endStep();
     this.update({ textInput: null });
   }
 
@@ -359,7 +378,26 @@ export class Editor {
 
   private cancel(): void {
     this.action = null;
-    this.redraw();
+    this.endStep();
+  }
+
+  private travel(go: () => void): void {
+    // Not in the middle of a drag, which is not a complete step yet.
+    if (this.action === null && this.view.textInput === null) {
+      go();
+      this.showHistory();
+      this.boardChanged();
+    }
+  }
+
+  /** Everything changed since the last call can be undone together. */
+  private endStep(): void {
+    this.history.endStep();
+    this.showHistory();
+  }
+
+  private showHistory(): void {
+    this.update({ canUndo: this.history.canUndo, canRedo: this.history.canRedo });
   }
 
   private shapeAt(position: Point): Shape | undefined {
@@ -367,7 +405,7 @@ export class Editor {
   }
 
   private change(change: Change): void {
-    this.board.apply(change);
+    this.history.apply(change);
   }
 
   private update(view: Partial<View>): void {
