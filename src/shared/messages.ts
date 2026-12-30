@@ -9,6 +9,25 @@ export const MAX_POINTS = 5_000;
 export const MAX_TEXT = 5_000;
 export const MAX_CHANGES = 200;
 export const MAX_NAME = 30;
+/** In characters. The page sends less, unless a single shape is bigger. */
+export const MAX_MESSAGE = 500_000;
+export const USUAL_MESSAGE = 200_000;
+
+/** How much fits on a board, in characters as it is stored. */
+export const MAX_BOARD = 3_000_000;
+/** Counted for each shape as well, because many small ones are slow to draw. */
+export const SHAPE_COST = 200;
+
+export const MAX_PEOPLE = 30;
+
+/**
+ * How many changes one connection may make. The page stays below what the server
+ * allows, so only someone who does not use the page is ever stopped.
+ */
+export const PAGE_SPEED = { max: 200, perSecond: 25 } as const;
+export const SERVER_SPEED = { max: 300, perSecond: 40 } as const;
+/** The same for messages of any kind. The page sends at most about 20 a second. */
+export const MESSAGE_SPEED = { max: 200, perSecond: 40 } as const;
 
 /** Each browser tab counts its changes from 1. */
 export interface NumberedChange {
@@ -42,6 +61,10 @@ export type FromServer =
   | { type: "board"; shapes: Shape[]; last: number }
   /** Sent instead if nobody has created this board. */
   | { type: "missing" }
+  /** Sent instead if too many people are here. */
+  | { type: "crowded" }
+  /** The board is full. Not all of this tab's changes up to number `last` were made. */
+  | { type: "full"; last: number }
   /** Changes in the order that counts for everyone. Their sender gets them too. */
   | { type: "changes"; changes: ConfirmedChange[] }
   /** Everyone else who is here. Sent each time that changes. */
@@ -50,6 +73,7 @@ export type FromServer =
 
 /** The code with which the server closes a connection. Codes from 4000 are free to use. */
 export const BAD_MESSAGE = 4000;
+export const TOO_FAST = 4001;
 
 /** Shows that a connection still works. */
 export const PING = { question: "ping", answer: "pong" } as const;
@@ -100,6 +124,9 @@ export function isTab(name: string | null): name is string {
 
 /** Reads a message from a browser. Returns `null` if it is not valid. */
 export function readFromBrowser(message: string): FromBrowser | null {
+  if (message.length > MAX_MESSAGE) {
+    return null;
+  }
   let json: unknown;
   try {
     json = JSON.parse(message);

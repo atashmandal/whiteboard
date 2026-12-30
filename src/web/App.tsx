@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Point } from "../shared/board.js";
+import { MAX_PEOPLE } from "../shared/messages.js";
 import { boardAddress, Connection, sendLeftovers, type Status } from "./connection.js";
 import { measureText, pictureOf } from "./draw.js";
 import { Editor } from "./editor.js";
@@ -20,6 +21,7 @@ const ARROWS: Record<string, Point> = {
 const NOTICES: Partial<Record<Status, string>> = {
   opening: "Opening the board…",
   offline: "Not connected. Your changes are kept in this browser and sent when you are back.",
+  crowded: `${MAX_PEOPLE} people are here, which is the most a board allows. It opens when someone leaves.`,
   refused: "The board did not accept your last change. Reload the page to go on without it.",
 };
 
@@ -32,6 +34,7 @@ function BoardPage({ id }: { id: string }) {
   const [open, setOpen] = useState<{ editor: Editor; connection: Connection } | null>(null);
   const [status, setStatus] = useState<Status>("opening");
   const [kept, setKept] = useState(true);
+  const [full, setFull] = useState(false);
 
   useEffect(() => {
     const leaving = new AbortController();
@@ -44,6 +47,7 @@ function BoardPage({ id }: { id: string }) {
       const update = (): void => {
         setStatus(connection.status);
         setKept(connection.kept);
+        setFull(connection.full);
         editor.boardChanged();
       };
       const connection = new Connection(boardAddress(id), keeper, update, savedName());
@@ -82,17 +86,22 @@ function BoardPage({ id }: { id: string }) {
     }
   }, [id, status]);
 
+  let notice = NOTICES[status];
+  if (status === "offline" && !kept) {
+    notice = "Not connected, and your changes cannot be kept in this browser. Leave this page open.";
+  } else if (status === "open" && full) {
+    notice = "The board is full, so your last change was not made. Delete something, or start a new board.";
+  }
+
   if (status === "missing") {
     return <Start text="This board does not exist. Check the link, or start a new one." />;
   }
   return (
     <>
       {open !== null && <Workspace {...open} />}
-      {NOTICES[status] !== undefined && (
+      {notice !== undefined && (
         <p className="notice" role="status">
-          {status === "offline" && !kept
-            ? "Not connected, and your changes cannot be kept in this browser. Leave this page open."
-            : NOTICES[status]}
+          {notice}
         </p>
       )}
     </>

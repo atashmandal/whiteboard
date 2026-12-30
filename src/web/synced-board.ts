@@ -1,5 +1,5 @@
 import { Board, type Change, changed, type Drawing, type Shape, shapeOf } from "../shared/board.js";
-import { type ConfirmedChange, MAX_CHANGES, type NumberedChange } from "../shared/messages.js";
+import { type ConfirmedChange, type NumberedChange, USUAL_MESSAGE } from "../shared/messages.js";
 import type { Kept } from "./keeper.js";
 
 interface Pending extends NumberedChange {
@@ -66,11 +66,36 @@ export class SyncedBoard implements Drawing {
     this.onChange();
   }
 
-  /** Takes the next changes to send. They stay pending until the server repeats them. */
-  takeUnsent(): NumberedChange[] {
-    const unsent = this.pending.filter((each) => !each.sent).slice(0, MAX_CHANGES);
-    unsent.forEach((each) => (each.sent = each.fixed = true));
-    return unsent.map(({ number, change }) => ({ number, change }));
+  get hasUnsent(): boolean {
+    return this.pending.some((each) => !each.sent);
+  }
+
+  /**
+   * Takes the next changes to send, at most `max` and not too much for one message.
+   * They stay pending until the server repeats them.
+   */
+  takeUnsent(max: number): NumberedChange[] {
+    const taken: NumberedChange[] = [];
+    let length = 0;
+    for (const each of this.pending) {
+      if (each.sent) {
+        continue;
+      }
+      const { number, change } = each;
+      length += JSON.stringify(change).length;
+      if (taken.length >= max || (taken.length > 0 && length > USUAL_MESSAGE)) {
+        break;
+      }
+      each.sent = each.fixed = true;
+      taken.push({ number, change });
+    }
+    return taken;
+  }
+
+  /** Forgets the changes up to `last` that are still pending. The board was full. */
+  reject(last: number): void {
+    this.pending = this.pending.filter(({ number }) => number > last);
+    this.refreshPending();
   }
 
   /**

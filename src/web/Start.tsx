@@ -23,8 +23,13 @@ export function Start({ text }: { text: string }) {
   const create = async (): Promise<void> => {
     try {
       location.assign(`/b/${await createBoard()}`);
-    } catch {
-      setError("The board could not be created. Check your connection, then try again.");
+    } catch (error) {
+      // `fetch` fails with a TypeError if there is no connection.
+      setError(
+        error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : "The board could not be created. Check your connection, then try again.",
+      );
     }
   };
 
@@ -50,7 +55,10 @@ export function Start({ text }: { text: string }) {
       {boards.length > 0 && (
         <section aria-labelledby="your-boards">
           <h2 id="your-boards">Your boards</h2>
-          <p>Boards you have opened in this browser. To open one elsewhere, share its link.</p>
+          <p>
+            Boards you have opened in this browser. To open one elsewhere, share its link. A board
+            that nobody opens for 30 days is deleted.
+          </p>
           <ul className="boards">
             {boards.map(({ id, opened, picture }) => {
               const date = DATE.format(opened);

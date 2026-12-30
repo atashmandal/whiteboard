@@ -1,5 +1,13 @@
+import { Allowance } from "../shared/allowance.js";
 import type { Point } from "../shared/board.js";
-import { BAD_MESSAGE, type FromBrowser, type FromServer, PING } from "../shared/messages.js";
+import {
+  BAD_MESSAGE,
+  type FromBrowser,
+  type FromServer,
+  MAX_CHANGES,
+  PAGE_SPEED,
+  PING,
+} from "../shared/messages.js";
 import { rounded } from "./geometry.js";
 import type { Keeper } from "./keeper.js";
 import { Others } from "./others.js";
@@ -23,6 +31,8 @@ export type Status =
   | "open"
   /** Not connected. Changes are kept, and it tries to connect again. */
   | "offline"
+  /** Too many people are here. It tries again until someone has left. */
+  | "crowded"
   /** There is no such board. */
   | "missing"
   /** The server did not accept a change, so this tab cannot go on. */
@@ -35,6 +45,8 @@ export class Connection {
   status: Status = "opening";
   /** False if changes would be lost by closing the tab. */
   kept = true;
+  /** True if the board had no space for the latest change. */
+  full = false;
   readonly board: SyncedBoard;
   readonly others = new Others();
   /** Where the user's pointer is on the board. */
@@ -45,6 +57,7 @@ export class Connection {
   private listening = new AbortController();
   private failures = 0;
   private lastSent = 0;
+  private speed = new Allowance(PAGE_SPEED.max, PAGE_SPEED.perSecond);
   private sendTimer: Timer;
   private keepTimer: Timer;
   private retryTimer: Timer;
@@ -83,6 +96,7 @@ export class Connection {
       return;
     }
     this.hangUp();
+    this.speed = new Allowance(PAGE_SPEED.max, PAGE_SPEED.perSecond);
     this.listening = new AbortController();
     const { signal } = this.listening;
     this.socket = new WebSocket(`${this.address}?tab=${this.keeper.name}`);
@@ -96,7 +110,7 @@ export class Connection {
   }
 
   /** Call this when the browser says that the network is gone. */
-  disconnected(): void {
+  disconnected(status: "offline" | "crowded" = "offline"): void {
     this.hangUp();
     if (this.status === "missing" || this.status === "refused") {
       return;
@@ -105,7 +119,7 @@ export class Connection {
     // browsers would come back in the same moment after the server had a problem.
     const longest = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** this.failures++);
     this.retryTimer = setTimeout(() => this.connect(), longest * (0.5 + Math.random() / 2));
-    this.setStatus("offline");
+    this.setStatus(status);
   }
 
   /** Keeps unconfirmed changes at once. Call this when the tab may be about to close. */
@@ -143,6 +157,9 @@ export class Connection {
         break;
       case "changes":
         this.board.receive(message.changes);
+        if (message.changes.some((each) => each.number !== undefined || each.change.type === "remove")) {
+          this.full = false;
+        }
         this.onUpdate();
         break;
       case "people":
@@ -154,6 +171,14 @@ export class Connection {
       case "cursor":
         this.others.move(message.id, message.position);
         break;
+      case "full":
+        this.board.reject(message.last);
+        this.full = true;
+        this.onUpdate();
+        break;
+      case "crowded":
+        this.disconnected("crowded");
+        return;
       case "missing":
         this.setStatus("missing");
         this.keeper.save(null);
@@ -205,16 +230,19 @@ export class Connection {
     if (this.status !== "open") {
       return;
     }
-    let changes = this.board.takeUnsent();
-    while (changes.length > 0) {
+    const changes = this.board.takeUnsent(Math.min(MAX_CHANGES, this.speed.available));
+    if (changes.length > 0) {
+      this.speed.take(changes.length);
       this.send({ type: "changes", changes });
-      changes = this.board.takeUnsent();
     }
     if (!this.cursorSent && this.others.list.length > 0) {
       this.send({ type: "cursor", position: this.cursor });
       this.cursorSent = true;
     }
     this.lastSent = Date.now();
+    if (this.board.hasUnsent) {
+      this.scheduleSending();
+    }
   }
 
   private send(message: FromBrowser): void {
@@ -269,8 +297,11 @@ export function boardAddress(id: string): string {
 /** Creates a board and returns its id. */
 export async function createBoard(): Promise<string> {
   const response = await fetch("/api/boards", { method: "POST" });
+  if (response.status === 429) {
+    throw new Error("Too many new boards were started here. Wait a minute, then try again.");
+  }
   if (!response.ok) {
-    throw new Error("The board could not be created.");
+    throw new Error("The board could not be created. Try again later.");
   }
   return ((await response.json()) as { id: string }).id;
 }

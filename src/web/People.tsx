@@ -103,7 +103,8 @@ export function Sharing({ connection }: { connection: Connection }) {
             Copy
           </button>
         </div>
-        <p role="status">{copied || "Anyone with this link can draw, change and delete here."}</p>
+        <p role="status">{copied ||
+            "Anyone with this link can draw, change and delete here. A board that nobody opens for 30 days is deleted."}</p>
         <label htmlFor="name">Your name</label>
         <input
           id="name"
