@@ -1,26 +1,25 @@
 import { join } from "node:path";
 import { type Browser, chromium, type Page } from "playwright-core";
-import { createServer, type ViteDevServer } from "vite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { Site } from "./site.js";
 
 /** Set this to a folder to save pictures of the page there. */
 const SCREENSHOTS = process.env["SCREENSHOTS"];
 
-let server: ViteDevServer;
+let site: Site;
 let browser: Browser;
 let page: Page;
 let errors: string[];
 
 beforeAll(async () => {
-  server = await createServer({ logLevel: "error", server: { port: 0 } });
-  await server.listen();
+  site = await Site.start();
   // Uses a browser that is already installed.
   browser = await chromium.launch({ channel: process.env["BROWSER_CHANNEL"] ?? "msedge" });
 }, 60_000);
 
 afterAll(async () => {
   await browser?.close();
-  await server?.close();
+  await site?.stop();
 });
 
 async function open(options: Parameters<Browser["newPage"]>[0]): Promise<void> {
@@ -33,9 +32,14 @@ async function open(options: Parameters<Browser["newPage"]>[0]): Promise<void> {
     }
   });
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(server.resolvedUrls?.local[0] ?? "");
-  await page.getByLabel("Board").waitFor();
-  await page.evaluate(() => document.fonts.ready);
+  await visit(`/b/${await site.createBoard()}`);
+}
+
+async function visit(path: string, target = page): Promise<void> {
+  await target.goto(site.address + path);
+  await target.getByLabel("Board").waitFor();
+  await target.getByText("Opening the board").waitFor({ state: "detached" });
+  await target.evaluate(() => document.fonts.ready);
 }
 
 beforeEach(() => open({ viewport: { width: 1280, height: 800 } }));
@@ -57,8 +61,8 @@ async function drag(...points: [number, number][]): Promise<void> {
 }
 
 /** Whether anything is drawn within 6 pixels of a place on the screen. */
-function inkAt(x: number, y: number): Promise<boolean> {
-  return page.evaluate(
+function inkAt(x: number, y: number, target = page): Promise<boolean> {
+  return target.evaluate(
     async ([x, y]) => {
       // Wait until the latest change is on the screen.
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -117,6 +121,41 @@ test("drawing, writing, moving and removing", async () => {
   await button("Delete").click();
   expect(await inkAt(700, 140)).toBe(false);
   expect(await button("Delete").isDisabled()).toBe(true);
+});
+
+test("two browsers see each other's changes live, and later visitors see the board", async () => {
+  const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await visit(new URL(page.url()).pathname, other);
+  await page.keyboard.press("r");
+  await drag([200, 150], [420, 270]);
+  await expect.poll(() => inkAt(200, 200, other)).toBe(true);
+
+  // Selected in one browser and removed in the other.
+  await page.keyboard.press("Control+A");
+  await other.keyboard.press("Control+A");
+  await other.keyboard.press("Delete");
+  await expect.poll(() => inkAt(200, 200)).toBe(false);
+  expect(await button("Delete").isDisabled()).toBe(true);
+
+  await other.keyboard.press("o");
+  await other.mouse.move(600, 150);
+  await other.mouse.down();
+  await other.mouse.move(800, 270, { steps: 4 });
+  await other.mouse.up();
+  await expect.poll(() => inkAt(600, 210)).toBe(true);
+  await other.close();
+  await page.reload();
+  await expect.poll(() => inkAt(600, 210)).toBe(true);
+});
+
+test("a new board is started from the first page", async () => {
+  await page.goto(site.address);
+  await picture("start");
+  await button("New board").click();
+  await page.getByLabel("Board").waitFor();
+  expect(new URL(page.url()).pathname).toMatch(/^\/b\/[\w-]{22}$/);
+  await page.goto(`${site.address}/b/${"A".repeat(22)}`);
+  await page.getByText("This board does not exist.").waitFor();
 });
 
 test("zooming and moving the board", async () => {

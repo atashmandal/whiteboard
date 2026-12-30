@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Board, type Point } from "../shared/board.js";
+import type { Point } from "../shared/board.js";
+import { boardAddress, Connection, createBoard, type Status } from "./connection.js";
 import { measureText } from "./draw.js";
 import { Editor } from "./editor.js";
 import { Surface } from "./Surface.js";
@@ -12,8 +13,65 @@ const ARROWS: Record<string, Point> = {
   ArrowDown: [0, 1],
 };
 
+const NOTICES: Partial<Record<Status, string>> = {
+  opening: "Opening the board…",
+  lost: "The connection was lost. Reload the page to go on. Your latest changes may be missing.",
+};
+
 export function App() {
-  const [editor] = useState(() => new Editor(new Board(), measureText));
+  const id = /^\/b\/([\w-]+)$/.exec(location.pathname)?.[1];
+  return id === undefined ? <Start text="Draw together, live." /> : <BoardPage id={id} />;
+}
+
+function Start({ text }: { text: string }) {
+  const [error, setError] = useState("");
+  const create = async (): Promise<void> => {
+    try {
+      location.assign(`/b/${await createBoard()}`);
+    } catch {
+      setError("The board could not be created. Check your connection, then try again.");
+    }
+  };
+  return (
+    <main className="start">
+      <h1>Whiteboard</h1>
+      <p>{text}</p>
+      <button onClick={create}>New board</button>
+      {error !== "" && <p role="alert">{error}</p>}
+    </main>
+  );
+}
+
+function BoardPage({ id }: { id: string }) {
+  const [open, setOpen] = useState<{ editor: Editor; connection: Connection } | null>(null);
+  const [status, setStatus] = useState<Status>("opening");
+
+  useEffect(() => {
+    const connection = new Connection(boardAddress(id), () => {
+      setStatus(connection.status);
+      editor.boardChanged();
+    });
+    const editor = new Editor(connection.board, measureText);
+    setOpen({ editor, connection });
+    return () => connection.close();
+  }, [id]);
+
+  if (status === "missing") {
+    return <Start text="This board does not exist. Check the link, or start a new one." />;
+  }
+  return (
+    <>
+      {open !== null && <Workspace editor={open.editor} />}
+      {NOTICES[status] !== undefined && (
+        <p className="notice" role="status">
+          {NOTICES[status]}
+        </p>
+      )}
+    </>
+  );
+}
+
+function Workspace({ editor }: { editor: Editor }) {
   const view = useSyncExternalStore(editor.subscribe, () => editor.view);
   useShortcuts(editor);
 

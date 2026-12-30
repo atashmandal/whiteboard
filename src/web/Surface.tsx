@@ -1,5 +1,6 @@
 import { type PointerEvent, useEffect, useRef } from "react";
 import type { Point } from "../shared/board.js";
+import { MAX_TEXT } from "../shared/messages.js";
 import { toScreen } from "./camera.js";
 import { draw, FONT_SIZE, INK, LINE_HEIGHT, measureText } from "./draw.js";
 import type { Editor, View } from "./editor.js";
@@ -106,6 +107,7 @@ function TextField({ editor, view }: Props) {
   return (
     <textarea
       autoFocus
+      maxLength={MAX_TEXT}
       className="text-input"
       aria-label="Text"
       value={textInput.text}
