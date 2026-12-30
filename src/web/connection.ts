@@ -1,4 +1,5 @@
-import { type FromBrowser, type FromServer } from "../shared/messages.js";
+import { BAD_MESSAGE, type FromBrowser, type FromServer, PING } from "../shared/messages.js";
+import type { Keeper } from "./keeper.js";
 import { SyncedBoard } from "./synced-board.js";
 
 /**
@@ -6,58 +7,149 @@ import { SyncedBoard } from "./synced-board.js";
  * server's storage, and the free plan has a daily limit for that.
  */
 const PAUSE_MS = 100;
+/** How long a change may be unconfirmed before it is kept in the browser. */
+const KEEP_MS = 300;
+/** A connection can die without anyone noticing, so ask for a sign of life. */
+const PING_MS = 25_000;
+const ANSWER_MS = 10_000;
+const FIRST_RETRY_MS = 500;
+const LAST_RETRY_MS = 15_000;
 
-export type Status = "opening" | "open" | "missing" | "lost";
+export type Status =
+  | "opening"
+  | "open"
+  /** Not connected. Changes are kept, and it tries to connect again. */
+  | "offline"
+  /** There is no such board. */
+  | "missing"
+  /** The server did not accept a change, so this tab cannot go on. */
+  | "refused";
 
-/** Keeps a board the same as the one on the server. */
+type Timer = ReturnType<typeof setTimeout> | undefined;
+
+/** Keeps a board the same as the one on the server, also after losing the connection. */
 export class Connection {
   status: Status = "opening";
-  readonly board = new SyncedBoard(() => this.schedule());
-  private readonly socket: WebSocket;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** False if changes would be lost by closing the tab. */
+  kept = true;
+  readonly board: SyncedBoard;
+  private socket: WebSocket | undefined;
+  /** Stops listening to `socket`, so that an old connection says nothing more. */
+  private listening = new AbortController();
+  private failures = 0;
   private lastSent = 0;
-  /** Stops listening, so that a connection the page has closed says nothing more. */
-  private readonly closing = new AbortController();
+  private sendTimer: Timer;
+  private keepTimer: Timer;
+  private retryTimer: Timer;
+  private pingTimer: Timer;
+  private answerTimer: Timer;
 
   /** Calls `onUpdate` when the status or the board changes, except by the user. */
   constructor(
-    address: string,
+    private readonly address: string,
+    private readonly keeper: Keeper,
     private readonly onUpdate: () => void,
   ) {
-    this.socket = new WebSocket(address);
-    const { signal } = this.closing;
-    const read = ({ data }: MessageEvent): void => {
-      const message = JSON.parse(data as string) as FromServer;
-      if (message.type === "board") {
-        this.board.load(message.shapes);
-        this.setStatus("open");
-        // The user may have started to draw already.
-        this.schedule();
-      } else if (message.type === "missing") {
-        this.setStatus("missing");
-        this.close();
-      } else {
-        this.board.receive(message.changes);
-        this.onUpdate();
-      }
-    };
-    this.socket.addEventListener("message", read, { signal });
-    this.socket.addEventListener("close", () => this.setStatus("lost"), { signal });
+    this.board = new SyncedBoard(keeper.name, () => this.changed(), keeper.kept);
+    this.connect();
+  }
+
+  /** Connects now instead of waiting for the next try. */
+  connect(): void {
+    if (this.status === "open" || this.status === "missing" || this.status === "refused") {
+      return;
+    }
+    this.hangUp();
+    this.listening = new AbortController();
+    const { signal } = this.listening;
+    this.socket = new WebSocket(`${this.address}?name=${this.keeper.name}`);
+    this.socket.addEventListener("message", ({ data }) => this.read(data as string), { signal });
+    this.socket.addEventListener(
+      "close",
+      ({ code }) => (code === BAD_MESSAGE ? this.refused() : this.disconnected()),
+      { signal },
+    );
+    this.expectAnswer();
+  }
+
+  /** Call this when the browser says that the network is gone. */
+  disconnected(): void {
+    this.hangUp();
+    if (this.status === "missing" || this.status === "refused") {
+      return;
+    }
+    // Longer after each failure, and never the same for everyone. Otherwise all
+    // browsers would come back in the same moment after the server had a problem.
+    const longest = Math.min(LAST_RETRY_MS, FIRST_RETRY_MS * 2 ** this.failures++);
+    this.retryTimer = setTimeout(() => this.connect(), longest * (0.5 + Math.random() / 2));
+    this.setStatus("offline");
+  }
+
+  /** Keeps unconfirmed changes at once. Call this when the tab may be about to close. */
+  keep(): void {
+    clearTimeout(this.keepTimer);
+    this.keepTimer = undefined;
+    const kept = this.keeper.save(this.board.unconfirmed);
+    if (kept !== this.kept) {
+      this.kept = kept;
+      this.onUpdate();
+    }
   }
 
   close(): void {
-    clearTimeout(this.timer);
+    clearTimeout(this.sendTimer);
     this.flush();
-    this.closing.abort();
-    this.socket.close();
+    this.keep();
+    this.hangUp();
+  }
+
+  private read(data: string): void {
+    clearTimeout(this.answerTimer);
+    this.schedulePing();
+    if (data === PING.answer) {
+      return;
+    }
+    const message = JSON.parse(data) as FromServer;
+    switch (message.type) {
+      case "board":
+        this.failures = 0;
+        this.board.load(message.shapes, message.last);
+        this.setStatus("open");
+        this.scheduleSending();
+        break;
+      case "changes":
+        this.board.receive(message.changes);
+        this.onUpdate();
+        break;
+      case "missing":
+        this.setStatus("missing");
+        this.keeper.save(null);
+        this.hangUp();
+        return;
+    }
+    if (this.board.unconfirmed === null) {
+      this.keep();
+    }
+  }
+
+  private refused(): void {
+    this.hangUp();
+    // Sending the same change again would fail for ever.
+    this.keeper.save(null);
+    this.setStatus("refused");
+  }
+
+  private changed(): void {
+    this.scheduleSending();
+    this.keepTimer ??= setTimeout(() => this.keep(), KEEP_MS);
   }
 
   /** The first change goes at once. Later ones wait for the end of the pause. */
-  private schedule(): void {
-    if (this.status === "open" && this.timer === undefined) {
+  private scheduleSending(): void {
+    if (this.status === "open" && this.sendTimer === undefined) {
       const wait = Math.max(0, this.lastSent + PAUSE_MS - Date.now());
-      this.timer = setTimeout(() => {
-        this.timer = undefined;
+      this.sendTimer = setTimeout(() => {
+        this.sendTimer = undefined;
         this.flush();
       }, wait);
     }
@@ -70,16 +162,50 @@ export class Connection {
     let changes = this.board.takeUnsent();
     while (changes.length > 0) {
       const message: FromBrowser = { type: "changes", changes };
-      this.socket.send(JSON.stringify(message));
+      this.socket?.send(JSON.stringify(message));
       this.lastSent = Date.now();
       changes = this.board.takeUnsent();
     }
+  }
+
+  private schedulePing(): void {
+    clearTimeout(this.pingTimer);
+    this.pingTimer = setTimeout(() => {
+      this.socket?.send(PING.question);
+      this.expectAnswer();
+    }, PING_MS);
+  }
+
+  private expectAnswer(): void {
+    clearTimeout(this.answerTimer);
+    this.answerTimer = setTimeout(() => this.disconnected(), ANSWER_MS);
+  }
+
+  private hangUp(): void {
+    clearTimeout(this.sendTimer);
+    this.sendTimer = undefined;
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.pingTimer);
+    clearTimeout(this.answerTimer);
+    this.listening.abort();
+    this.socket?.close();
+    this.socket = undefined;
   }
 
   private setStatus(status: Status): void {
     this.status = status;
     this.onUpdate();
   }
+}
+
+/** Sends what another tab left behind, under the name of that tab. */
+export function sendLeftovers(address: string, keeper: Keeper): Connection {
+  const connection = new Connection(address, keeper, () => {
+    if (connection.status === "open" && connection.board.unconfirmed === null) {
+      connection.close();
+    }
+  });
+  return connection;
 }
 
 export function boardAddress(id: string): string {

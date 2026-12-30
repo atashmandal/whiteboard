@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Point } from "../shared/board.js";
-import { boardAddress, Connection, createBoard, type Status } from "./connection.js";
+import { boardAddress, Connection, createBoard, sendLeftovers, type Status } from "./connection.js";
 import { measureText } from "./draw.js";
 import { Editor } from "./editor.js";
+import { openKeepers } from "./keeper.js";
 import { Surface } from "./Surface.js";
-import { Tray, TOOLS } from "./Tray.js";
+import { Icon, Tray, TOOLS } from "./Tray.js";
 
 const ARROWS: Record<string, Point> = {
   ArrowLeft: [-1, 0],
@@ -15,7 +16,8 @@ const ARROWS: Record<string, Point> = {
 
 const NOTICES: Partial<Record<Status, string>> = {
   opening: "Opening the board…",
-  lost: "The connection was lost. Reload the page to go on. Your latest changes may be missing.",
+  offline: "Not connected. Your changes are kept in this browser and sent when you are back.",
+  refused: "The board did not accept your last change. Reload the page to go on without it.",
 };
 
 export function App() {
@@ -43,17 +45,40 @@ function Start({ text }: { text: string }) {
 }
 
 function BoardPage({ id }: { id: string }) {
-  const [open, setOpen] = useState<{ editor: Editor; connection: Connection } | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
   const [status, setStatus] = useState<Status>("opening");
+  const [kept, setKept] = useState(true);
 
   useEffect(() => {
-    const connection = new Connection(boardAddress(id), () => {
-      setStatus(connection.status);
-      editor.boardChanged();
+    const leaving = new AbortController();
+    const { signal } = leaving;
+    const start = async (): Promise<void> => {
+      const [keeper, ...leftBehind] = await openKeepers(id, signal);
+      if (keeper === undefined || signal.aborted) {
+        return;
+      }
+      const connection = new Connection(boardAddress(id), keeper, () => {
+        setStatus(connection.status);
+        setKept(connection.kept);
+        editor.boardChanged();
+      });
+      const editor = new Editor(connection.board, measureText);
+      setEditor(editor);
+      addEventListener("online", () => connection.connect(), { signal });
+      addEventListener("offline", () => connection.disconnected(), { signal });
+      addEventListener("pagehide", () => connection.keep(), { signal });
+      signal.addEventListener("abort", () => connection.close());
+      for (const other of leftBehind) {
+        const leftovers = sendLeftovers(boardAddress(id), other);
+        signal.addEventListener("abort", () => leftovers.close());
+      }
+    };
+    start().catch((error: unknown) => {
+      console.error(error);
+      setStatus("offline");
+      setKept(false);
     });
-    const editor = new Editor(connection.board, measureText);
-    setOpen({ editor, connection });
-    return () => connection.close();
+    return () => leaving.abort();
   }, [id]);
 
   if (status === "missing") {
@@ -61,10 +86,12 @@ function BoardPage({ id }: { id: string }) {
   }
   return (
     <>
-      {open !== null && <Workspace editor={open.editor} />}
+      {editor !== null && <Workspace editor={editor} />}
       {NOTICES[status] !== undefined && (
         <p className="notice" role="status">
-          {NOTICES[status]}
+          {status === "offline" && !kept
+            ? "Not connected, and your changes cannot be kept in this browser. Leave this page open."
+            : NOTICES[status]}
         </p>
       )}
     </>
@@ -79,7 +106,27 @@ function Workspace({ editor }: { editor: Editor }) {
   return (
     <main>
       <Surface editor={editor} view={view} />
-      <div className="zoom" role="group" aria-label="Zoom">
+      <div className="corner">
+        <button
+          aria-label="Undo"
+          title="Undo your last change (Ctrl+Z)"
+          disabled={!view.canUndo}
+          onClick={() => editor.undo()}
+        >
+          <Icon>
+            <path d="M8 5L4 9l4 4M4 9h10a5 5 0 010 10H9" />
+          </Icon>
+        </button>
+        <button
+          aria-label="Redo"
+          title="Redo (Ctrl+Shift+Z)"
+          disabled={!view.canRedo}
+          onClick={() => editor.redo()}
+        >
+          <Icon>
+            <path d="M16 5l4 4-4 4M20 9H10a5 5 0 000 10h5" />
+          </Icon>
+        </button>
         <button aria-label="Zoom out" onClick={() => zoom(1 / 1.25)}>
           −
         </button>
@@ -102,6 +149,14 @@ function useShortcuts(editor: Editor): void {
       const arrow = ARROWS[event.key];
       if ((event.ctrlKey || event.metaKey) && key === "a") {
         editor.selectAll();
+      } else if ((event.ctrlKey || event.metaKey) && key === "z") {
+        if (event.shiftKey) {
+          editor.redo();
+        } else {
+          editor.undo();
+        }
+      } else if (event.ctrlKey && key === "y") {
+        editor.redo();
       } else if (event.ctrlKey || event.metaKey || event.altKey) {
         return;
       } else if (event.key === "Delete" || event.key === "Backspace") {

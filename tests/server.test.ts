@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Change, Shape } from "../src/shared/board.js";
-import { BAD_MESSAGE, type FromServer } from "../src/shared/messages.js";
+import { BAD_MESSAGE, type FromServer, PING } from "../src/shared/messages.js";
 import { Site } from "./site.js";
 
 let site: Site;
@@ -15,18 +15,20 @@ const BOX: Shape = { kind: "rectangle", id: "a", color: "black", position: [0, 0
 
 /** A browser without a page. */
 class Client {
-  private readonly messages: FromServer[] = [];
+  private readonly messages: (FromServer | string)[] = [];
   private wake: () => void = () => {};
+  private lastNumber = 0;
   readonly closed: Promise<number>;
 
   constructor(
     id: string,
+    name: string = crypto.randomUUID(),
     private readonly socket = new WebSocket(
-      `${site.address.replace("http", "ws")}/api/boards/${id}/live`,
+      `${site.address.replace("http", "ws")}/api/boards/${id}/live?name=${name}`,
     ),
   ) {
     socket.addEventListener("message", ({ data }) => {
-      this.messages.push(JSON.parse(data as string) as FromServer);
+      this.messages.push(data === PING.answer ? data : (JSON.parse(data as string) as FromServer));
       this.wake();
     });
     this.closed = new Promise((resolve) => {
@@ -34,7 +36,7 @@ class Client {
     });
   }
 
-  async next(): Promise<FromServer> {
+  async next(): Promise<FromServer | string> {
     while (this.messages.length === 0) {
       await new Promise<void>((resolve) => (this.wake = resolve));
     }
@@ -42,8 +44,13 @@ class Client {
   }
 
   send(...changes: Change[]): void {
-    const named = changes.map((change, i) => ({ id: `c${i}`, change }));
-    this.sendText(JSON.stringify({ type: "changes", changes: named }));
+    this.sendFrom(this.lastNumber + 1, ...changes);
+  }
+
+  sendFrom(first: number, ...changes: Change[]): void {
+    const numbered = changes.map((change, i) => ({ number: first + i, change }));
+    this.lastNumber = first + changes.length - 1;
+    this.sendText(JSON.stringify({ type: "changes", changes: numbered }));
   }
 
   sendText(text: string): void {
@@ -59,7 +66,7 @@ test("everyone on a board gets the changes in the same order, but other boards d
   const id = await site.createBoard();
   const [a, b, elsewhere] = [new Client(id), new Client(id), new Client(await site.createBoard())];
   for (const client of [a, b, elsewhere]) {
-    expect(await client.next()).toEqual({ type: "board", shapes: [] });
+    expect(await client.next()).toEqual({ type: "board", shapes: [], last: 0 });
   }
   a.send({ type: "add", shape: BOX });
   b.send({ type: "add", shape: { ...BOX, id: "b" } });
@@ -90,10 +97,42 @@ test("a board is still there after the server restarts", async () => {
   const after = new Client(id);
   expect(await after.next()).toEqual({
     type: "board",
+    last: 0,
     // Still the lowest one, although it was changed last.
     shapes: [{ ...BOX, color: "red" }, { ...BOX, id: "c" }],
   });
   after.close();
+});
+
+test("changes that are sent again are applied once, also after a restart", async () => {
+  const id = await site.createBoard();
+  const first = new Client(id, "tab");
+  const other = new Client(id);
+  await Promise.all([first.next(), other.next()]);
+  first.send({ type: "add", shape: BOX });
+  await other.next();
+  first.close();
+  other.send({ type: "remove", id: "a" });
+  await other.next();
+  await site.restart();
+
+  // The tab never heard that its first change had arrived.
+  const again = new Client(id, "tab");
+  expect(await again.next()).toEqual({ type: "board", shapes: [], last: 1 });
+  again.sendFrom(1, { type: "add", shape: BOX }, { type: "add", shape: { ...BOX, id: "b" } });
+  expect(await again.next()).toEqual({
+    type: "changes",
+    changes: [{ by: "tab", number: 2, change: { type: "add", shape: { ...BOX, id: "b" } } }],
+  });
+  again.close();
+});
+
+test("a connection can be checked", async () => {
+  const client = new Client(await site.createBoard());
+  await client.next();
+  client.sendText(PING.question);
+  expect(await client.next()).toBe(PING.answer);
+  client.close();
 });
 
 test("a board that nobody created does not exist", async () => {
@@ -125,5 +164,5 @@ test.each([
 });
 
 function message(change: object): string {
-  return JSON.stringify({ type: "changes", changes: [{ id: "c", change }] });
+  return JSON.stringify({ type: "changes", changes: [{ number: 1, change }] });
 }

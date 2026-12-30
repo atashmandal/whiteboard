@@ -9,27 +9,35 @@ export const MAX_POINTS = 5_000;
 export const MAX_TEXT = 5_000;
 export const MAX_CHANGES = 200;
 
-/** A change with an id, by which its sender recognises it. */
-export interface NamedChange {
-  id: string;
+/** Each browser tab counts its changes from 1. */
+export interface NumberedChange {
+  number: number;
   change: Change;
+}
+
+export interface ConfirmedChange extends NumberedChange {
+  /** The name of the tab that made it. */
+  by: string;
 }
 
 export interface FromBrowser {
   type: "changes";
-  changes: NamedChange[];
+  changes: NumberedChange[];
 }
 
 export type FromServer =
-  /** Everything on the board. Sent first. */
-  | { type: "board"; shapes: Shape[] }
+  /** Everything on the board, with this tab's changes up to number `last`. Sent first. */
+  | { type: "board"; shapes: Shape[]; last: number }
   /** Sent instead if nobody has created this board. */
   | { type: "missing" }
   /** Changes in the order that counts for everyone. Their sender gets them too. */
-  | { type: "changes"; changes: NamedChange[] };
+  | { type: "changes"; changes: ConfirmedChange[] };
 
 /** The code with which the server closes a connection. Codes from 4000 are free to use. */
 export const BAD_MESSAGE = 4000;
+
+/** Shows that a connection still works. */
+export const PING = { question: "ping", answer: "pong" } as const;
 
 const id = z.string().regex(/^[\w-]{1,64}$/);
 const coordinate = z.number().min(-MAX_COORDINATE).max(MAX_COORDINATE);
@@ -64,8 +72,13 @@ const change = z.discriminatedUnion("type", [
 
 const fromBrowser = z.strictObject({
   type: z.literal("changes"),
-  changes: z.array(z.strictObject({ id, change })).min(1).max(MAX_CHANGES),
+  changes: z.array(z.strictObject({ number: z.int().positive(), change })).min(1).max(MAX_CHANGES),
 });
+
+/** Checks the name of a browser tab. */
+export function isName(name: string | null): name is string {
+  return id.safeParse(name).success;
+}
 
 /** Reads a message from a browser. Returns `null` if it is not valid. */
 export function readFromBrowser(message: string): FromBrowser | null {

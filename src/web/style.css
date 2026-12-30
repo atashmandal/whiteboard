@@ -65,11 +65,19 @@ button {
   position: fixed;
   top: 0.75rem;
   left: 0.75rem;
-  max-width: min(26rem, calc(100% - 11rem));
+  max-width: min(26rem, calc(100% - 17rem));
   margin: 0;
   padding: 0.5rem 0.75rem;
   background: var(--metal-light);
   border-radius: 4px;
+  /* A connection that is back within a second is not worth mentioning. */
+  animation: appear 0s 1s backwards;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
 }
 
 .surface {
@@ -165,7 +173,7 @@ button {
   cursor: default;
 }
 
-.tools svg {
+svg {
   width: 1.5rem;
   fill: none;
   stroke: currentColor;
@@ -230,21 +238,37 @@ button {
   border-width: 0 1px;
 }
 
-.zoom {
+.corner {
   position: fixed;
   top: 0.75rem;
   right: 0.75rem;
   display: flex;
 }
 
-.zoom button {
+.corner button {
+  display: grid;
+  place-items: center;
   min-width: 2.75rem;
   height: 2.75rem;
   border-radius: 4px;
 }
 
-.zoom button:hover {
-  background: var(--metal-light);
+.corner button:disabled {
+  color: var(--metal-dark);
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .corner button:hover:enabled {
+    background: var(--metal-light);
+  }
+}
+
+@media (max-width: 40rem) {
+  .notice {
+    top: 4rem;
+    max-width: calc(100% - 1.5rem);
+  }
 }
 
 @media (max-width: 30rem) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { Board, type Change, COLORS, type Shape } from "../src/shared/board.js";
-import type { NamedChange } from "../src/shared/messages.js";
+import type { ConfirmedChange, NumberedChange } from "../src/shared/messages.js";
+import type { Kept } from "../src/web/keeper.js";
 import { SyncedBoard } from "../src/web/synced-board.js";
 
 function box(id: string): Shape {
@@ -13,8 +14,8 @@ const move = (id: string, x: number): Change => ({ type: "edit", id, edit: { pos
 const remove = (id: string): Change => ({ type: "remove", id });
 
 test("the user's own changes show at once", () => {
-  const board = new SyncedBoard();
-  board.load([box("a")]);
+  const board = new SyncedBoard("me");
+  board.load([box("a")], 0);
   board.apply(paint("a", "red"));
   board.apply(add("b"));
   expect([...board.shapes].map(({ id, color }) => [id, color])).toEqual([
@@ -24,30 +25,30 @@ test("the user's own changes show at once", () => {
 });
 
 test("someone else's change does not move a shape that the user is dragging", () => {
-  const board = new SyncedBoard();
-  board.load([box("a")]);
+  const board = new SyncedBoard("me");
+  board.load([box("a")], 0);
   board.apply(move("a", 50));
   const mine = board.takeUnsent();
   board.receive([
-    { id: "other-1", change: move("a", 10) },
-    { id: "other-2", change: paint("a", "red") },
+    { by: "other", number: 1, change: move("a", 10) },
+    { by: "other", number: 2, change: paint("a", "red") },
   ]);
   expect(board.get("a")).toMatchObject({ position: [50, 0], color: "red" });
-  board.receive(mine);
+  board.receive(mine.map((each) => ({ by: "me", ...each })));
   expect(board.get("a")).toMatchObject({ position: [50, 0], color: "red" });
 });
 
 test("a shape that someone else removed is gone, whatever the user does with it", () => {
-  const board = new SyncedBoard();
-  board.load([box("a")]);
+  const board = new SyncedBoard("me");
+  board.load([box("a")], 0);
   board.apply(move("a", 50));
-  board.receive([{ id: "other-1", change: remove("a") }]);
+  board.receive([{ by: "other", number: 1, change: remove("a") }]);
   expect(board.get("a")).toBeUndefined();
   expect([...board.shapes]).toEqual([]);
 });
 
 test("dragging sends the last place only, but never changes what is already sent", () => {
-  const board = new SyncedBoard();
+  const board = new SyncedBoard("me");
   board.apply(add("a"));
   board.apply(move("a", 1));
   board.apply(paint("a", "red"));
@@ -60,6 +61,24 @@ test("dragging sends the last place only, but never changes what is already sent
   expect(board.takeUnsent()).toEqual([]);
 });
 
+test("after connecting again, only what the server does not have is sent", () => {
+  const board = new SyncedBoard("me");
+  board.apply(add("a"));
+  board.takeUnsent();
+  board.apply(add("b"));
+  board.takeUnsent();
+  // The server got the first one, but the connection was lost before it could say so.
+  // Someone else has removed that shape since.
+  board.load([], 1);
+  expect([...board.shapes].map(({ id }) => id)).toEqual(["b"]);
+  // The second one may still arrive over the old connection, so it must stay as it is.
+  board.apply(move("b", 5));
+  expect(board.takeUnsent()).toEqual([
+    { number: 2, change: add("b") },
+    { number: 3, change: move("b", 5) },
+  ]);
+});
+
 /** Repeatable random numbers, so that a failure can be repeated from its seed. */
 function randomFrom(seed: number): (below: number) => number {
   return (below) => {
@@ -68,72 +87,161 @@ function randomFrom(seed: number): (below: number) => number {
   };
 }
 
-describe("many users", () => {
-  test.each(Array.from({ length: 300 }, (_, i) => i + 1))("end with the same board (%i)", (seed) => {
-    const random = randomFrom(seed);
-    const server = new Board();
-    const users = Array.from({ length: 4 }, (_, i) => ({
-      board: new SyncedBoard(undefined, `user${i}`),
-      toServer: [] as NamedChange[][],
-      toUser: [] as NamedChange[][],
-    }));
-    let shapes = 0;
+/** Does what the board server does, without a network or storage. */
+class TestServer {
+  readonly board = new Board();
+  readonly last = new Map<string, number>();
+  readonly tabs: TestTab[] = [];
 
-    // Messages wait for a random time, but those of one connection stay in order.
-    const deliverOne = (user: (typeof users)[number]): void => {
-      const sent = user.toServer.shift();
-      if (sent !== undefined) {
-        sent.forEach(({ change }) => server.apply(change));
-        users.forEach((each) => each.toUser.push(sent));
+  receive(by: string, changes: NumberedChange[]): void {
+    const confirmed: ConfirmedChange[] = [];
+    for (const { number, change } of changes) {
+      if (number > (this.last.get(by) ?? 0)) {
+        this.board.apply(change);
+        this.last.set(by, number);
+        confirmed.push({ by, number, change });
       }
-    };
-    const act = ({ board }: (typeof users)[number]): void => {
+    }
+    for (const tab of this.tabs.filter(({ connected }) => connected)) {
+      tab.incoming.push(() => tab.board.receive(confirmed));
+    }
+  }
+}
+
+let names = 0;
+
+/** A browser tab with a slow and unreliable connection. */
+class TestTab {
+  name = `tab${++names}`;
+  board = new SyncedBoard(this.name);
+  connected = false;
+  /** What the server has sent and the tab has not read yet. */
+  incoming: (() => void)[] = [];
+  /** What the tab has sent and the server has not read yet. */
+  outgoing: (() => void)[] = [];
+  /** The same, from connections that the tab has already given up. */
+  late: (() => void)[] = [];
+
+  constructor(private readonly server: TestServer) {}
+
+  connect(): void {
+    if (!this.connected) {
+      this.connected = true;
+      const shapes = [...this.server.board.shapes];
+      const last = this.server.last.get(this.name) ?? 0;
+      this.incoming = [() => this.start(shapes, last)];
+    }
+  }
+
+  private start(shapes: Shape[], last: number): void {
+    this.started = true;
+    this.board.load(shapes, last);
+  }
+
+  private started = false;
+
+  send(): void {
+    if (this.started) {
+      const { name } = this;
+      const changes = this.board.takeUnsent();
+      if (changes.length > 0) {
+        this.outgoing.push(() => this.server.receive(name, changes));
+      }
+    }
+  }
+
+  /** Of what is under way, the server gets the first `arriving` messages, but later. */
+  disconnect(arriving: number): void {
+    this.late.push(...this.outgoing.slice(0, arriving));
+    this.connected = this.started = false;
+    this.incoming = [];
+    this.outgoing = [];
+  }
+
+  /** Closes the tab and opens a new one, which finds what was kept. */
+  reopen(): void {
+    // As it is written to the browser's storage.
+    const kept = JSON.parse(JSON.stringify(this.board.unconfirmed)) as Kept | null;
+    if (kept === null) {
+      this.name = `tab${++names}`;
+    }
+    this.board = new SyncedBoard(this.name, undefined, kept);
+  }
+}
+
+describe("many users with bad connections", () => {
+  test.each(Array.from({ length: 500 }, (_, i) => i + 1))("end with the same board (%i)", (seed) => {
+    const random = randomFrom(seed);
+    const server = new TestServer();
+    server.tabs.push(...Array.from({ length: 4 }, () => new TestTab(server)));
+    const added = new Set<string>();
+    const removed = new Set<string>();
+
+    const act = ({ board }: TestTab): void => {
       const all = [...board.shapes];
       const id = all[random(all.length || 1)]?.id;
       const kind = random(10);
       if (id === undefined || kind < 3) {
-        board.apply(add(`shape${++shapes}`));
+        const shape = `shape${added.size}`;
+        added.add(shape);
+        board.apply(add(shape));
       } else if (kind < 6) {
         board.apply(move(id, random(1_000)));
       } else if (kind < 9) {
         board.apply(paint(id, COLORS[random(COLORS.length)]!));
       } else {
+        removed.add(id);
         board.apply(remove(id));
       }
     };
 
-    for (let step = 0; step < 400; step++) {
-      const user = users[random(users.length)]!;
-      switch (random(4)) {
-        case 0:
-          act(user);
-          break;
-        case 1: {
-          const changes = user.board.takeUnsent();
-          if (changes.length > 0) {
-            user.toServer.push(changes);
-          }
-          break;
+    for (let step = 0; step < 600; step++) {
+      const tab = server.tabs[random(server.tabs.length)]!;
+      const choice = random(20);
+      if (choice < 5) {
+        act(tab);
+      } else if (choice < 9) {
+        tab.send();
+      } else if (choice < 13) {
+        tab.outgoing.shift()?.();
+      } else if (choice < 17) {
+        tab.incoming.shift()?.();
+      } else if (choice < 18) {
+        tab.connect();
+      } else if (choice < 19) {
+        tab.late.shift()?.();
+      } else {
+        tab.disconnect(random(tab.outgoing.length + 1));
+        if (random(3) === 0) {
+          tab.reopen();
         }
-        case 2:
-          deliverOne(user);
-          break;
-        case 3:
-          user.board.receive(user.toUser.shift() ?? []);
-          break;
       }
     }
-    for (const user of users) {
-      user.toServer.push(user.board.takeUnsent());
-      while (user.toServer.length > 0) {
-        deliverOne(user);
-      }
+
+    // Everything arrives in the end, and everyone is connected again.
+    const settle = (): void => {
+      server.tabs.forEach((tab) => {
+        while (tab.incoming.length > 0) tab.incoming.shift()!();
+        tab.send();
+        while (tab.outgoing.length > 0) tab.outgoing.shift()!();
+      });
+    };
+    server.tabs.forEach((tab) => {
+      tab.connect();
+      while (tab.late.length > 0) tab.late.shift()!();
+    });
+    for (let i = 0; i < 3; i++) {
+      settle();
     }
-    for (const user of users) {
-      user.toUser.forEach((changes) => user.board.receive(changes));
+
+    const shapes = [...server.board.shapes];
+    for (const tab of server.tabs) {
       // The order counts too: it decides which shape is on top.
-      expect([...user.board.shapes]).toEqual([...server.shapes]);
+      expect([...tab.board.shapes]).toEqual(shapes);
+      expect(tab.board.unconfirmed, "nothing is left to send").toBeNull();
     }
-    expect(shapes).toBeGreaterThan(5);
+    // Nothing is lost, and nothing that was removed has come back.
+    const expected = [...added].filter((id) => !removed.has(id)).sort();
+    expect(shapes.map(({ id }) => id).sort()).toEqual(expected);
   });
 });

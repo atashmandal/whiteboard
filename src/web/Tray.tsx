@@ -65,7 +65,7 @@ export function Tray({ editor, view }: Props) {
   );
 }
 
-function Icon({ children }: { children: ReactNode }) {
+export function Icon({ children }: { children: ReactNode }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       {children}

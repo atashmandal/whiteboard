@@ -1,8 +1,12 @@
 import { Board, type Change, changed, type Drawing, type Shape, shapeOf } from "../shared/board.js";
-import { MAX_CHANGES, type NamedChange } from "../shared/messages.js";
+import { type ConfirmedChange, MAX_CHANGES, type NumberedChange } from "../shared/messages.js";
+import type { Kept } from "./keeper.js";
 
-interface Pending extends NamedChange {
+interface Pending extends NumberedChange {
+  /** Sent over the present connection. */
   sent: boolean;
+  /** Sent at least once. The server may have it, so it must stay as it is. */
+  fixed: boolean;
 }
 
 /**
@@ -17,14 +21,21 @@ export class SyncedBoard implements Drawing {
   private pending: Pending[] = [];
   /** The shapes with pending changes, as the user sees them. */
   private readonly ahead = new Map<string, Shape | undefined>();
-  private lastId = 0;
+  private lastNumber = 0;
 
   constructor(
+    /** Tells the changes of this tab from those of others. */
+    private readonly name: string,
     /** Called when there is something to send. */
     private readonly onChange: () => void = () => {},
-    /** Makes the ids of changes different from those of other browsers. */
-    private readonly name: string = crypto.randomUUID(),
-  ) {}
+    kept: Kept | null = null,
+  ) {
+    if (kept !== null) {
+      this.lastNumber = kept.lastNumber;
+      this.pending = kept.pending.map((each) => ({ ...each, sent: false, fixed: true }));
+      this.refreshPending();
+    }
+  }
 
   get shapes(): Iterable<Shape> {
     return this.visible();
@@ -34,43 +45,61 @@ export class SyncedBoard implements Drawing {
     return this.ahead.has(id) ? this.ahead.get(id) : this.confirmed.get(id);
   }
 
+  /** What must survive if the tab is closed now. */
+  get unconfirmed(): Kept | null {
+    if (this.pending.length === 0) {
+      return null;
+    }
+    const pending = this.pending.map(({ number, change }) => ({ number, change }));
+    return { lastNumber: this.lastNumber, pending };
+  }
+
   /** Makes a change of the user. */
   apply(change: Change): void {
     const id = shapeOf(change);
     const last = this.pending.findLast((each) => shapeOf(each.change) === id);
-    const joined = last?.sent === false ? join(last.change, change) : null;
+    const joined = last?.fixed === false ? join(last.change, change) : null;
     if (last !== undefined && joined !== null) {
       last.change = joined;
     } else {
-      this.pending.push({ id: `${this.name}-${++this.lastId}`, change, sent: false });
+      this.pending.push({ number: ++this.lastNumber, change, sent: false, fixed: false });
     }
     this.refresh(id);
     this.onChange();
   }
 
   /** Takes the next changes to send. They stay pending until the server repeats them. */
-  takeUnsent(): NamedChange[] {
+  takeUnsent(): NumberedChange[] {
     const unsent = this.pending.filter((each) => !each.sent).slice(0, MAX_CHANGES);
-    unsent.forEach((each) => (each.sent = true));
-    return unsent.map(({ id, change }) => ({ id, change }));
+    unsent.forEach((each) => (each.sent = each.fixed = true));
+    return unsent.map(({ number, change }) => ({ number, change }));
   }
 
-  /** Replaces the confirmed board with the one that the server has. */
-  load(shapes: Shape[]): void {
+  /**
+   * Starts from the board that the server has, after connecting. It already contains
+   * this tab's changes up to `last`. The others must be sent, perhaps again.
+   */
+  load(shapes: Shape[], last: number): void {
     this.confirmed = new Board(shapes);
-    this.pending.forEach(({ change }) => this.refresh(shapeOf(change)));
+    this.pending = this.pending.filter(({ number }) => number > last);
+    this.pending.forEach((each) => (each.sent = false));
+    this.refreshPending();
   }
 
   /** Applies changes that the server has confirmed, from this browser or another. */
-  receive(changes: NamedChange[]): void {
-    for (const { id, change } of changes) {
+  receive(changes: ConfirmedChange[]): void {
+    for (const { by, number, change } of changes) {
       this.confirmed.apply(change);
-      // Changes come back in the order they were sent, so it can only be the first.
-      if (this.pending[0]?.id === id) {
-        this.pending.shift();
+      if (by === this.name) {
+        this.pending = this.pending.filter((each) => each.number > number);
       }
       this.refresh(shapeOf(change));
     }
+  }
+
+  private refreshPending(): void {
+    this.ahead.clear();
+    this.pending.forEach(({ change }) => this.refresh(shapeOf(change)));
   }
 
   private refresh(id: string): void {

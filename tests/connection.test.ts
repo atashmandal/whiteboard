@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Change } from "../src/shared/board.js";
+import { BAD_MESSAGE, type FromServer, PING } from "../src/shared/messages.js";
+import { Connection } from "../src/web/connection.js";
+import type { Keeper, Kept } from "../src/web/keeper.js";
+
+/** Stands in for the browser's WebSocket, so that the test decides what happens. */
+class FakeSocket extends EventTarget {
+  static all: FakeSocket[] = [];
+  readonly sent: string[] = [];
+  closed = false;
+
+  constructor(readonly address: string) {
+    super();
+    FakeSocket.all.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  receive(message: FromServer | string): void {
+    const data = typeof message === "string" ? message : JSON.stringify(message);
+    this.dispatchEvent(new MessageEvent("message", { data }));
+  }
+
+  drop(code = 1006): void {
+    this.dispatchEvent(Object.assign(new Event("close"), { code }));
+  }
+}
+
+const EMPTY: FromServer = { type: "board", shapes: [], last: 0 };
+const ADD: Change = {
+  type: "add",
+  shape: { kind: "rectangle", id: "a", position: [0, 0], size: [10, 10], color: "black" },
+};
+
+let saved: Kept | null;
+let full: boolean;
+let keeper: Keeper;
+let connection: Connection;
+const latest = () => FakeSocket.all.at(-1)!;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeSocket);
+  FakeSocket.all = [];
+  saved = null;
+  full = false;
+  keeper = {
+    name: "tab",
+    kept: null,
+    save: (kept) => {
+      if (!full) {
+        saved = kept;
+      }
+      return !full;
+    },
+  };
+  connection = new Connection("ws://test", keeper, () => {});
+});
+
+afterEach(() => {
+  connection.close();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("a lost connection is opened again, and what was not confirmed is sent again", () => {
+  latest().receive(EMPTY);
+  connection.board.apply(ADD);
+  vi.advanceTimersByTime(100);
+  const [first] = FakeSocket.all;
+  expect(first!.sent).toHaveLength(1);
+  first!.drop();
+  expect(connection.status).toBe("offline");
+  vi.advanceTimersByTime(500);
+  expect(FakeSocket.all).toHaveLength(2);
+  latest().receive(EMPTY);
+  vi.advanceTimersByTime(100);
+  expect(connection.status).toBe("open");
+  expect(latest().sent).toEqual(first!.sent);
+});
+
+test("it waits longer after each failure, but not for ever", () => {
+  const waits = Array.from({ length: 20 }, () => {
+    latest().drop();
+    const start = Date.now();
+    vi.advanceTimersToNextTimer();
+    return Date.now() - start;
+  });
+  expect(FakeSocket.all).toHaveLength(21);
+  expect(waits[0]).toBeLessThanOrEqual(500);
+  expect(waits.at(-1)).toBeGreaterThanOrEqual(7_500);
+  expect(Math.max(...waits)).toBeLessThanOrEqual(15_000);
+});
+
+test("a connection that died without a word is noticed", () => {
+  latest().receive(EMPTY);
+  vi.advanceTimersByTime(25_000);
+  expect(latest().sent).toEqual([PING.question]);
+  latest().receive(PING.answer);
+  vi.advanceTimersByTime(24_000);
+  expect(connection.status).toBe("open");
+  vi.advanceTimersByTime(1_000 + 10_000);
+  expect(connection.status).toBe("offline");
+});
+
+test("unconfirmed changes are kept until the server has them", () => {
+  latest().receive(EMPTY);
+  connection.board.apply(ADD);
+  vi.advanceTimersByTime(300);
+  expect(saved).toEqual({ lastNumber: 1, pending: [{ number: 1, change: ADD }] });
+  latest().receive({ type: "changes", changes: [{ by: "tab", number: 1, change: ADD }] });
+  expect(saved).toBeNull();
+});
+
+test("it says so if changes cannot be kept", () => {
+  full = true;
+  latest().drop();
+  connection.board.apply(ADD);
+  vi.advanceTimersByTime(300);
+  expect(connection.kept).toBe(false);
+});
+
+test("a change that the server refuses is not sent for ever", () => {
+  latest().receive(EMPTY);
+  connection.board.apply(ADD);
+  vi.advanceTimersByTime(300);
+  latest().drop(BAD_MESSAGE);
+  vi.advanceTimersByTime(60_000);
+  expect(connection.status).toBe("refused");
+  expect(FakeSocket.all).toHaveLength(1);
+  expect(saved).toBeNull();
+});
