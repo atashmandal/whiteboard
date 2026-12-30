@@ -1,88 +1,5 @@
-import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright-core";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
-import { Site } from "./site.js";
-
-/** Set this to a folder to save pictures of the page there. */
-const SCREENSHOTS = process.env["SCREENSHOTS"];
-
-let site: Site;
-let browser: Browser;
-let page: Page;
-let errors: string[];
-
-beforeAll(async () => {
-  site = await Site.start();
-  // Uses a browser that is already installed.
-  browser = await chromium.launch({ channel: process.env["BROWSER_CHANNEL"] ?? "msedge" });
-}, 60_000);
-
-afterAll(async () => {
-  await browser?.close();
-  await site?.stop();
-});
-
-async function open(options: Parameters<Browser["newPage"]>[0]): Promise<void> {
-  errors = [];
-  page = await browser.newPage(options);
-  page.setDefaultTimeout(10_000);
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      errors.push(message.text());
-    }
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  await visit(`/b/${await site.createBoard()}`);
-}
-
-async function visit(path: string, target = page): Promise<void> {
-  await target.goto(site.address + path);
-  await target.getByLabel("Board").waitFor();
-  await target.getByText("Opening the board").waitFor({ state: "detached" });
-  await target.evaluate(() => document.fonts.ready);
-}
-
-beforeEach(() => open({ viewport: { width: 1280, height: 800 } }));
-
-afterEach(async () => {
-  await page.close();
-  expect(errors, "errors in the browser console").toEqual([]);
-});
-
-const button = (name: string) => page.getByRole("button", { name, exact: true });
-
-async function drag(...points: [number, number][]): Promise<void> {
-  await page.mouse.move(...points[0]!);
-  await page.mouse.down();
-  for (const point of points.slice(1)) {
-    await page.mouse.move(...point, { steps: 4 });
-  }
-  await page.mouse.up();
-}
-
-/** Whether anything is drawn within 6 pixels of a place on the screen. */
-function inkAt(x: number, y: number, target = page): Promise<boolean> {
-  return target.evaluate(
-    async ([x, y]) => {
-      // Wait until the latest change is on the screen.
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      const canvas = document.querySelector("canvas")!;
-      const scale = canvas.width / canvas.clientWidth;
-      const size = 12 * scale;
-      const corner = [(x! - 6) * scale, (y! - 6) * scale] as const;
-      const { data } = canvas.getContext("2d")!.getImageData(...corner, size, size);
-      return data.some((value, i) => i % 4 === 3 && value > 0);
-    },
-    [x, y],
-  );
-}
-
-async function picture(name: string): Promise<void> {
-  if (SCREENSHOTS !== undefined) {
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: join(SCREENSHOTS, `${name}.png`) });
-  }
-}
+import { expect, test } from "vitest";
+import { button, drag, inkAt, open, page, picture, site } from "./browser.js";
 
 test("drawing, writing, moving and removing", async () => {
   await button("Rectangle").click();
@@ -121,31 +38,6 @@ test("drawing, writing, moving and removing", async () => {
   await button("Delete").click();
   expect(await inkAt(700, 140)).toBe(false);
   expect(await button("Delete").isDisabled()).toBe(true);
-});
-
-test("two browsers see each other's changes live, and later visitors see the board", async () => {
-  const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  await visit(new URL(page.url()).pathname, other);
-  await page.keyboard.press("r");
-  await drag([200, 150], [420, 270]);
-  await expect.poll(() => inkAt(200, 200, other)).toBe(true);
-
-  // Selected in one browser and removed in the other.
-  await page.keyboard.press("Control+A");
-  await other.keyboard.press("Control+A");
-  await other.keyboard.press("Delete");
-  await expect.poll(() => inkAt(200, 200)).toBe(false);
-  expect(await button("Delete").isDisabled()).toBe(true);
-
-  await other.keyboard.press("o");
-  await other.mouse.move(600, 150);
-  await other.mouse.down();
-  await other.mouse.move(800, 270, { steps: 4 });
-  await other.mouse.up();
-  await expect.poll(() => inkAt(600, 210)).toBe(true);
-  await other.close();
-  await page.reload();
-  await expect.poll(() => inkAt(600, 210)).toBe(true);
 });
 
 test("a new board is started from the first page", async () => {
